@@ -8,6 +8,7 @@
             'general' => 'General',
             'notifications' => 'Notifications',
             'security' => 'Security',
+            'help' => 'Help',
         ];
         $activeTab = array_key_exists($activeTab, $tabs) ? $activeTab : 'general';
         $get = fn($key, $fallback = '') => old($key, $settings[$activeTab . '.' . $key] ?? $fallback);
@@ -29,7 +30,7 @@
         <div>
             <p class="eyebrow">Administration</p>
             <h1>System Settings</h1>
-            <p class="page-description">Manage general preferences, notifications, and security.</p>
+            <p class="page-description">Manage general preferences, notifications, and security, or find help with daily tasks.</p>
         </div>
     </div>
 
@@ -37,6 +38,7 @@
         <nav class="settings-tabs" aria-label="Settings sections">
             @foreach ($tabs as $key => $label)
                 <a class="{{ $activeTab === $key ? 'is-active' : '' }}"
+                    @if ($activeTab === $key) aria-current="page" @endif
                     href="{{ route('dashboard.settings', ['tab' => $key]) }}">
                     {{ $label }}
                 </a>
@@ -46,9 +48,16 @@
         <section class="settings-card">
             <div class="settings-heading">
                 <h2>{{ $tabs[$activeTab] }}</h2>
-                <p>Changes are stored securely and apply across the application.</p>
+                @if ($activeTab === 'help')
+                    <p>Find practical guides and links to the screens you use each day.</p>
+                @else
+                    <p>Changes are stored securely and apply across the application.</p>
+                @endif
             </div>
 
+            @if ($activeTab === 'help')
+                @include('dashboard.partials.settings-help')
+            @else
             <form method="POST" action="{{ route('dashboard.settings.update') }}">
                 @csrf
                 @method('PUT')
@@ -124,7 +133,17 @@
                     <button type="submit">Save {{ $tabs[$activeTab] }}</button>
                 </div>
             </form>
+            @endif
 
         </section>
     </div>
 @endsection
+
+@if ($activeTab === 'help')
+    @push('styles')
+        <link rel="stylesheet" href="{{ asset('css/settings-help.css') }}?v={{ filemtime(public_path('css/settings-help.css')) }}">
+    @endpush
+    @push('scripts')
+        <script src="{{ asset('js/settings-help.js') }}?v={{ filemtime(public_path('js/settings-help.js')) }}" defer></script>
+    @endpush
+@endif

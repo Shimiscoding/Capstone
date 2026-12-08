@@ -2,12 +2,12 @@
 
 namespace App\Services;
 
+use App\Models\TicketViolationItem;
 use App\Models\User;
 use App\Models\Violation;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
 class AnalyticsReport
@@ -87,10 +87,12 @@ class AnalyticsReport
             };
         }
         $locations = [];
+        $violationCounts = [];
         $aging = collect(['0–7 days', '8–30 days', '31–60 days', 'Over 60 days'])->mapWithKeys(fn ($label) => [$label => ['label' => $label, 'total' => 0, 'amount' => 0]])->all();
-        // Decrypt only the location field in bounded chunks; never group encrypted ciphertext.
-        (clone $tickets)->withoutEagerLoads()->select(['id', 'created_at', 'status', 'location', 'fine_amount'])
-            ->chunkById(500, function ($rows) use (&$buckets, &$locations, &$aging, $now, $keyFormat) {
+        // Load offense evidence and decrypt location text in bounded ticket chunks.
+        (clone $tickets)->withOnly(['issuedViolations.formOption', 'issuedViolations.type'])
+            ->select(['id', 'created_at', 'status', 'location', 'fine_amount'])
+            ->chunkById(500, function ($rows) use (&$buckets, &$locations, &$violationCounts, &$aging, $now, $keyFormat) {
                 foreach ($rows as $ticket) {
                     $issued = $ticket->created_at->copy()->setTimezone('Asia/Manila');
                     $key = $issued->format($keyFormat);
@@ -98,6 +100,17 @@ class AnalyticsReport
                     $buckets[$key][$ticket->status === 'paid' ? 'paid' : 'unpaid']++;
                     $location = preg_replace('/\s+/u', ' ', trim((string) $ticket->location)) ?: 'Location not recorded';
                     $locations[$location] = ($locations[$location] ?? 0) + 1;
+                    $ticketGroups = [];
+                    foreach ($ticket->issuedViolations as $offense) {
+                        foreach ($this->rankingLabels($offense) as $label) {
+                            $ticketGroups[mb_strtolower($label, 'UTF-8')] = $label;
+                        }
+                    }
+                    foreach ($ticketGroups as $groupKey => $label) {
+                        $violationCounts[$groupKey] ??= ['violation_type' => $label, 'total' => 0, 'resolved' => 0];
+                        $violationCounts[$groupKey]['total']++;
+                        $violationCounts[$groupKey]['resolved'] += $ticket->status === 'paid' ? 1 : 0;
+                    }
                     if ($ticket->status !== 'paid') {
                         $age = (int) $issued->copy()->startOfDay()->diffInDays($now->copy()->startOfDay());
                         $band = $age <= 7 ? '0–7 days' : ($age <= 30 ? '8–30 days' : ($age <= 60 ? '31–60 days' : 'Over 60 days'));
@@ -107,14 +120,9 @@ class AnalyticsReport
                 }
             });
         arsort($locations);
-        $locationTrends = collect($locations)->map(fn ($count, $label) => (object) ['label' => $label, 'total' => $count])->values()->take(5);
-        $violationTrends = DB::table('Ticket_issued as tickets')
-            ->join('ticket_violation_items as offenses', 'offenses.ticket_issued_id', '=', 'tickets.id')
-            ->join('violation_issued as options', 'options.id', '=', 'offenses.violation_issued_id')
-            ->whereIn('tickets.id', (clone $tickets)->select('Ticket_issued.id')->toBase())
-            ->selectRaw('options.label as violation_type, COUNT(DISTINCT tickets.id) as total')
-            ->selectRaw("COUNT(DISTINCT CASE WHEN tickets.status = 'paid' THEN tickets.id END) as resolved")
-            ->groupBy('options.id', 'options.label')->orderByDesc('total')->orderBy('options.label')->get();
+        $locationTrends = collect($locations)->map(fn ($count, $label) => (object) ['label' => $label, 'total' => $count])->values();
+        $violationTrends = collect($violationCounts)->map(fn ($row) => (object) $row)
+            ->sortBy([['total', 'desc'], ['violation_type', 'asc']])->values();
         $page = max(1, min((int) $request->integer('page', 1), max(1, (int) ceil($violationTrends->count() / 10))));
         $violationPage = new LengthAwarePaginator($violationTrends->forPage($page, 10)->values(), $violationTrends->count(), 10, $page, ['path' => $request->url(), 'query' => $request->except('page')]);
         $vehicleGroups = (clone $tickets)->selectRaw('MIN(id) as representative_id, COUNT(*) as total')
@@ -130,7 +138,11 @@ class AnalyticsReport
             ->sort(SORT_STRING | SORT_FLAG_CASE)->values();
         $enforcerTrends = (clone $tickets)->selectRaw('enforcer_id, COUNT(*) as total')
             ->whereHas('enforcer', fn ($q) => $q->where('role', User::ROLE_OFFICER))
-            ->withOnly('enforcer')->groupBy('enforcer_id')->orderByDesc('total')->orderBy('enforcer_id')->limit(5)->get();
+            ->withOnly('enforcer')->groupBy('enforcer_id')->orderByDesc('total')->orderBy('enforcer_id')->get();
+        $expand = $request->query('expand', '');
+        $expandedSections = is_string($expand)
+            ? array_values(array_intersect(['violations', 'vehicles', 'locations', 'enforcers'], explode(',', $expand)))
+            : [];
 
         return [
             'summaryRange' => $range, 'summaryDescription' => match ($range) {
@@ -152,7 +164,49 @@ class AnalyticsReport
             'violationTrends' => $violationTrends, 'violationPage' => $violationPage,
             'vehicleTrends' => $vehicleTrends, 'locationTrends' => $locationTrends,
             'enforcerTrends' => $enforcerTrends, 'aging' => collect(array_values($aging)),
+            'expandedSections' => $expandedSections,
             'otherViolationTickets' => (clone $tickets)->whereDoesntHave('issuedViolations.formOption')->count(),
         ];
+    }
+
+    private function rankingLabels(TicketViolationItem $offense): array
+    {
+        if (! $offense->formOption) {
+            return [];
+        }
+        $option = $this->normalizeRankingLabel($offense->formOption->label);
+        if (! in_array(mb_strtolower($option, 'UTF-8'), ['other', 'others'], true)) {
+            return [$option];
+        }
+
+        // Prefer the historical snapshot over a subsequently edited catalog entry.
+        $description = collect([$offense->description_snapshot, $offense->type?->description, $offense->remarks])
+            ->map(fn ($text) => $this->normalizeRankingLabel((string) $text))
+            ->first(fn ($text) => ! in_array(mb_strtolower($text, 'UTF-8'), ['', 'other', 'others'], true));
+        if ($description === null) {
+            return ['Violation details not recorded'];
+        }
+
+        if ($offense->violations_type_id === null) {
+            $parts = array_map(fn ($text) => $this->normalizeRankingLabel($text), explode(',', $description));
+            $knownLabels = [...ViolationCatalog::COMMON_GROUPS, "Expired driver's license"];
+            // Only recognize complete old checkbox lists; commas in legal/custom prose stay intact.
+            if (count($parts) > 1 && collect($parts)->every(fn ($part) => in_array($part, $knownLabels, true))) {
+                return array_values(array_unique($parts));
+            }
+        }
+
+        return [$description];
+    }
+
+    private function normalizeRankingLabel(string $label): string
+    {
+        $label = trim(preg_replace('/\s+/u', ' ', $label));
+        $normalized = mb_strtolower(str_replace('’', "'", $label), 'UTF-8');
+        if (in_array($normalized, ["expired driver's license", 'expired drivers license'], true)) {
+            return "Expired driver's license";
+        }
+
+        return ViolationCatalog::groupFor($label);
     }
 }

@@ -39,6 +39,55 @@ class SettingsTest extends TestCase
         $this->put(route('dashboard.settings.update'), ['section' => 'general'])->assertForbidden();
     }
 
+    public function test_admin_can_open_read_only_help_from_every_settings_section(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $helpUrl = route('dashboard.settings', ['tab' => 'help']);
+
+        foreach (['general', 'notifications', 'security'] as $tab) {
+            $this->actingAs($admin)->get(route('dashboard.settings', ['tab' => $tab]))
+                ->assertOk()
+                ->assertSee('href="'.$helpUrl.'"', false)
+                ->assertSee('name="section" value="'.$tab.'"', false);
+        }
+
+        $response = $this->get($helpUrl)
+            ->assertOk()
+            ->assertSeeText('Search help')
+            ->assertDontSee('name="section"', false)
+            ->assertDontSeeText('Save Help');
+
+        foreach (['dashboard.violation-records', 'dashboard.users.enforcers', 'area-assignments.index', 'dashboard.attendance', 'dashboard.analytics', 'profile.edit'] as $route) {
+            $response->assertSee('href="'.route($route).'"', false);
+        }
+
+        $this->assertDatabaseCount('settings', 0);
+    }
+
+    public function test_help_is_not_a_writable_settings_section(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $original = app(Settings::class)->all();
+
+        $this->actingAs($admin)->putJson(route('dashboard.settings.update'), [
+            'section' => 'help', 'organization_name' => 'Changed through help',
+        ])->assertUnprocessable()->assertJsonValidationErrors('section');
+
+        $this->assertSame($original, app(Settings::class)->all());
+        $this->assertDatabaseCount('settings', 0);
+    }
+
+    public function test_help_uses_existing_settings_access_rules(): void
+    {
+        $helpUrl = route('dashboard.settings', ['tab' => 'help']);
+        $this->get($helpUrl)->assertRedirect(route('login'));
+
+        foreach ([User::ROLE_OFFICER, User::ROLE_SUPERVISOR, User::ROLE_CASHIER] as $role) {
+            $user = User::factory()->create(['role' => $role]);
+            $this->actingAs($user)->get($helpUrl)->assertForbidden();
+        }
+    }
+
     public function test_removed_settings_sections_are_absent_and_old_links_show_general(): void
     {
         $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);

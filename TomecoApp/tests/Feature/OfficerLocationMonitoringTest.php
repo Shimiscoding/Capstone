@@ -96,6 +96,30 @@ class OfficerLocationMonitoringTest extends TestCase
             ->assertJsonCount(2, 'teams');
     }
 
+    public function test_location_responses_and_broadcasts_include_all_assigned_areas(): void
+    {
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $location = $this->locationFor($officer, $supervisor);
+
+        foreach ([['Burgos St.', 'Avenida Veteranos', 'Justice Romualdez St.'], ['Burgos St.'], []] as $areas) {
+            $officer->update([
+                'area' => $areas[0] ?? null,
+                'additional_areas' => count($areas) > 1 ? array_slice($areas, 1) : null,
+            ]);
+
+            foreach ([$supervisor, $admin] as $viewer) {
+                $this->actingAs($viewer)->getJson(route('location-monitoring.officers'))
+                    ->assertOk()
+                    ->assertJsonPath('officers.0.area', $areas[0] ?? null)
+                    ->assertJsonPath('officers.0.assigned_areas', $areas);
+            }
+
+            $event = new OfficerLocationUpdated($location->fresh(['officer.supervisor', 'officer.enforcerAttendances']));
+            $this->assertSame($areas, $event->broadcastWith()['officer']['assigned_areas']);
+        }
+    }
+
     public function test_time_out_stops_location_sharing(): void
     {
         Event::fake([OfficerLocationUpdated::class]);

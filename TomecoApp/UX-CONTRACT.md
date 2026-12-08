@@ -40,12 +40,25 @@ existing assignment routes remain the source of truth.
 
 ## Settings
 
-The administrator Settings page contains General, Notifications, and Security.
+The administrator Settings page contains General, Notifications, Security, and Help.
 Removed Violations & Fines, Roles & Permissions, and Import & Export sections
 are unavailable for editing; old tab links show General and submissions for
 removed sections fail validation. Stored values remain available to existing
 application features. General timezone and date format controls reflect saved
 values and preserve submitted values on validation errors.
+
+Help is a read-only section at `dashboard.settings?tab=help`, under the same
+administrator-only access rule. It provides native expandable workflow guides
+and links to existing screens, with no settings submission or support-ticket
+side effect. The page-only `settings-help.js` progressively enhances those guides
+with local, case-insensitive multiword search over their labels and answers,
+result feedback, a no-results state, and a clear action that restores focus and
+the previous disclosure choices. Search text is neither sent nor persisted.
+Without JavaScript, all guides and navigation links remain available. The shared
+Settings shell and page scroller retain their existing behavior; only Help loads
+`settings-help.css` and its script. Sources: `SettingsController`, existing
+workflow routes, and their maintained UI contracts. Verification: `SettingsTest`
+and the isolated Settings Help browser preview.
 
 ## Audit log
 
@@ -175,6 +188,11 @@ admin corrections, and per-record deletion retain their existing routes.
 owns read-only calculations. All sections use the same issue-date, vehicle and
 payment-status filters. Committed filters and violation ranking pages use GET
 parameters. Ranking pages contain ten groups and clamp out-of-range page numbers.
+View all / Show fewer expands violation, vehicle, location and enforcer rankings
+within bounded panel scrollers. The whitelisted `expand` GET parameter retains
+those choices through report filtering and ranking navigation.
+Expand controls contain their visually hidden labels so longer rankings do not
+create an additional document scrollbar outside the shared content scroller.
 The compact filter toolbar uses a native Report period dropdown. Dropdown changes
 automatically submit the report. Selecting Custom dates focuses the start date
 without submitting. Editing either date selects Custom dates and submits after
@@ -197,12 +215,29 @@ a legal deadline. Amounts are not presented as payment-date collections.
 The chart has a semantic activity table fallback for script/network failures.
 Empty sections retain their panels and offer filter recovery. Chart controls
 persist in the URL and survive filter submission. No new motion is added beyond
-the short chart update, which respects reduced motion. Print output includes
-dates, filters, generation time and the visible ranking page's scope. Table
+the short chart update, which respects reduced motion. Print report and Ctrl/Cmd+P
+open the app's native dialog with eight section checkboxes, initially unchecked.
+Select all / Clear all update the selection; Print selected is disabled at zero.
+Cancel and Escape close the chooser and restore focus. Printing includes only
+selected sections and every filtered row, including collapsed or paginated
+rankings, plus dates, filters, generation time and attribution. Activity printing
+opens its full data table, then restores its disclosure and chart after printing.
+Browser-menu printing includes all sections. The chooser reuses native checkbox
+and dialog ownership, analytics controls, and runtime theme tokens. Table
 overflow belongs to each panel, while the shared content scroller owns the page.
 Sources and verification: `AnalyticsReport`, `AnalyticsTest`, and the existing
 ticket status model. Locations group decrypted recorded text; officer GPS is
-not used as a substitute for incident location.
+not used as a substitute for incident location. Vehicle categories remain named
+individually. Violation rankings replace the generic Others grouping with recorded
+historical descriptions, falling back to catalog description, remarks, or the
+truthful "Violation details not recorded" label; stored records are unchanged.
+Recognized historical checkbox lists without a section are separated for
+analytics, including the old Expired driver's license option. Common aliases,
+case and whitespace map to the same ranking. A ticket contributes once per
+group across both combined descriptions and separate items. Commas in custom
+prose or a recorded section's description do not split an offense. This affects
+read-only report calculation; recorded tickets, snapshots and assessed fines
+remain the source of truth.
 
 ## Home dashboard
 

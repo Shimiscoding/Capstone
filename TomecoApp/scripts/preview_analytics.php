@@ -23,19 +23,20 @@ Artisan::call('migrate', ['--force' => true]);
 Carbon::setTestNow(Carbon::parse('2026-10-24 12:00:00', 'Asia/Manila'));
 $admin = User::factory()->create(['firstName' => 'Preview', 'lastName' => 'Administrator', 'role' => 'admin']);
 Auth::setUser($admin);
-$officers = collect(['Santos', 'Reyes', 'Cruz'])->map(fn ($name) => User::factory()->create(['firstName' => 'Sample', 'lastName' => $name, 'role' => 'officer']));
-$locations = ['Justice Avenue', 'Real Street', 'Rizal Avenue', 'Veterans Avenue', 'P. Zamora Street'];
+$officers = collect(['Santos', 'Reyes', 'Cruz', 'Garcia', 'Ramos', 'Torres', 'Flores'])->map(fn ($name) => User::factory()->create(['firstName' => 'Sample', 'lastName' => $name, 'role' => 'officer']));
+$locations = ['Justice Avenue', 'Real Street', 'Rizal Avenue', 'Veterans Avenue', 'P. Zamora Street', 'Burgos Street', 'Salazar Street'];
+$vehicles = ['Motorcycle', 'Car', 'Tricycle', 'Jeepney', 'Van', 'Truck', 'Bus'];
 foreach (range(0, 159) as $index) {
     $ticket = Violation::create([
-        'enforcer_id' => $officers[$index % 3]->id, 'first_name' => 'Fictional', 'last_name' => 'Motorist',
-        'plate_number' => 'SAMPLE', 'vehicle_type' => ['Motorcycle', 'Car', 'Tricycle'][$index % 3],
+        'enforcer_id' => $officers[$index % 7]->id, 'first_name' => 'Fictional', 'last_name' => 'Motorist',
+        'plate_number' => 'SAMPLE', 'vehicle_type' => $vehicles[$index % 7],
         'violation_type' => ViolationCatalog::COMMON_GROUPS[$index % 12],
         'fine_amount' => [500, 1000, 1500][$index % 3], 'status' => $index % 4 ? 'paid' : 'unpaid',
-        'location' => $locations[$index % 5],
+        'location' => $locations[$index % 7],
     ]);
     $ticket->forceFill(['created_at' => now('Asia/Manila')->subDays($index % 75)->setTime(9 + $index % 3, $index % 60)->setTimezone('UTC')])->save();
 }
-foreach (['populated' => ['summary' => 'month'], 'chart-unavailable' => ['summary' => 'month'], 'empty' => ['summary' => 'month', 'vehicle' => 'No matching vehicle'],
+foreach (['populated' => ['summary' => 'month'], 'year' => ['summary' => 'year'], 'all' => ['summary' => 'all'], 'expanded' => ['summary' => 'month', 'expand' => 'violations,vehicles,locations,enforcers'], 'chart-unavailable' => ['summary' => 'month'], 'empty' => ['summary' => 'month', 'vehicle' => 'No matching vehicle'],
     'invalid' => ['summary' => 'custom', 'date_from' => '2026-10-20', 'date_to' => '2026-10-01']] as $name => $query) {
     $request = Request::create('http://127.0.0.1:8000/dashboard/analytics', 'GET', $query);
     $app->instance('request', $request);

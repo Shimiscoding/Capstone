@@ -12,13 +12,13 @@ export default defineConfig({
     ],
     server: {
         host: '0.0.0.0',
-        origin: 'http://172.16.7.146:5173',
+        origin: 'http://192.168.1.3:5173',
         hmr: {
-            host: '172.16.7.146',
+            host: '192.168.1.3',
             port: 5173,
         },
         cors: {
-            origin: 'http://172.16.7.146:8000',
+            origin: 'http://192.168.1.3:8000',
         },
         watch: {
             ignored: ['**/storage/framework/views/**'],

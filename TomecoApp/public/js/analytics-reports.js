@@ -43,7 +43,7 @@
     const update = () => {
         params.set('view', series.value); params.set('chart', type.value);
         form.elements.view.value = series.value; form.elements.chart.value = type.value;
-        document.querySelectorAll('[aria-label="Violation ranking pages"] a').forEach(link => {
+        document.querySelectorAll('[data-analytics-navigation]').forEach(link => {
             const next = new URL(link.href);
             next.searchParams.set('view', series.value);
             next.searchParams.set('chart', type.value);
@@ -122,8 +122,75 @@
         form.querySelectorAll('.is-loading').forEach(button => button.classList.remove('is-loading'));
     });
     (form.querySelector('[aria-invalid="true"]') || form.querySelector('.analytics-filter-error'))?.focus();
-    document.getElementById('analyticsPrint').addEventListener('click', () => window.print());
-    window.addEventListener('beforeprint', () => chart?.resize(900, 280));
-    window.addEventListener('afterprint', () => chart?.resize());
+    const printTrigger = document.getElementById('analyticsPrint');
+    const printDialog = document.getElementById('analyticsPrintDialog');
+    const printForm = document.getElementById('analyticsPrintForm');
+    const printOptions = Array.from(printForm.querySelectorAll('input[name="sections"]'));
+    const printSubmit = document.getElementById('analyticsPrintSelected');
+    const printCount = document.getElementById('analyticsPrintCount');
+    const activityDisclosure = document.querySelector('.analytics-data-disclosure');
+    let printSelection = null;
+    let activityWasOpen = false;
+    let printPrepared = false;
+    const updatePrintSelection = () => {
+        const count = printOptions.filter(input => input.checked).length;
+        printSubmit.disabled = count === 0;
+        printCount.textContent = `${count} section${count === 1 ? '' : 's'} selected`;
+    };
+    const openPrintOptions = () => {
+        clearTimeout(dateTimer);
+        if (!printDialog.open) printDialog.showModal();
+        document.getElementById('analyticsPrintTitle').focus();
+    };
+    printTrigger.addEventListener('click', openPrintOptions);
+    printOptions.forEach(input => input.addEventListener('change', updatePrintSelection));
+    document.getElementById('analyticsSelectAll').addEventListener('click', () => {
+        printOptions.forEach(input => { input.checked = true; });
+        updatePrintSelection();
+    });
+    document.getElementById('analyticsClearAll').addEventListener('click', () => {
+        printOptions.forEach(input => { input.checked = false; });
+        updatePrintSelection();
+    });
+    printDialog.querySelectorAll('[data-close-print]').forEach(button => button.addEventListener('click', () => printDialog.close()));
+    printDialog.addEventListener('click', event => { if (event.target === printDialog) printDialog.close(); });
+    printDialog.addEventListener('close', () => printTrigger.focus());
+    printForm.addEventListener('submit', event => {
+        event.preventDefault();
+        const selected = printOptions.filter(input => input.checked).map(input => input.value);
+        if (!selected.length) return;
+        printSelection = selected;
+        printDialog.close();
+        window.print();
+    });
+    // The keyboard shortcut uses the same chooser as the page action.
+    document.addEventListener('keydown', event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p' && !event.isComposing) {
+            event.preventDefault();
+            openPrintOptions();
+        }
+    });
+    window.addEventListener('beforeprint', () => {
+        const selected = printSelection ?? printOptions.map(input => input.value);
+        document.querySelectorAll('[data-print-section]').forEach(section => {
+            section.classList.toggle('analytics-print-excluded', !selected.includes(section.dataset.printSection));
+        });
+        document.getElementById('analyticsPrintScope').textContent = `Included sections: ${printOptions.filter(input => selected.includes(input.value)).map(input => input.nextElementSibling.textContent).join(', ')}. All rows for the current report filters are included.`;
+        if (!printPrepared) activityWasOpen = activityDisclosure.open;
+        printPrepared = true;
+        activityDisclosure.open = true;
+        if (selected.includes('activity')) {
+            chart?.resize(900, 280);
+            chart?.update('none');
+        }
+    });
+    window.addEventListener('afterprint', () => {
+        document.querySelectorAll('.analytics-print-excluded').forEach(section => section.classList.remove('analytics-print-excluded'));
+        activityDisclosure.open = activityWasOpen;
+        printPrepared = false;
+        printSelection = null;
+        chart?.resize();
+        printTrigger.focus();
+    });
     render();
 })();

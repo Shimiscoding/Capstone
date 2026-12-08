@@ -4,9 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\User;
 use App\Models\Violation;
+use App\Models\ViolationIssued;
+use App\Models\ViolationType;
 use App\Services\ViolationCatalog;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class AnalyticsTest extends TestCase
@@ -138,7 +141,7 @@ class AnalyticsTest extends TestCase
 
         $this->actingAs($admin)->get(route('dashboard.analytics'))
             ->assertOk()
-            ->assertSeeText('Most Common Vehicle Types')
+            ->assertSeeText('Vehicle breakdown')
             ->assertSee('Motorcycle')
             ->assertSee('Sedan');
     }
@@ -233,7 +236,8 @@ class AnalyticsTest extends TestCase
         }
         $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all', 'vehicle' => 'Car', 'page' => 2]))
             ->assertOk()->assertViewHas('violationPage', fn ($page) => $page->total() === 12 && $page->count() === 2 && str_contains($page->previousPageUrl(), 'vehicle=Car'))
-            ->assertSeeText('Unregistered Vehicle')->assertDontSeeText('Illegal parking');
+            ->assertViewHas('violationPage', fn ($page) => ! $page->contains('violation_type', 'Illegal parking'))
+            ->assertSeeText('Unregistered Vehicle');
         $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all', 'page' => 999]))
             ->assertOk()->assertViewHas('violationPage', fn ($page) => $page->currentPage() === 2);
     }
@@ -247,6 +251,155 @@ class AnalyticsTest extends TestCase
         $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all']))->assertOk()
             ->assertViewHas('locationTrends', fn ($rows) => $rows->first()->label === 'Justice Avenue' && $rows->first()->total === 2)
             ->assertSeeText('Location not recorded')->assertDontSee('<script>bad()</script>', false);
+    }
+
+    public function test_full_breakdowns_keep_named_categories_beyond_the_top_five_and_respect_filters(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        foreach (range(1, 7) as $index) {
+            $officer = User::factory()->create(['role' => User::ROLE_OFFICER, 'firstName' => 'Officer', 'middleName' => null, 'lastName' => 'Example '.$index]);
+            $this->ticketAt(now()->format('Y-m-d H:i:s'), [
+                'enforcer_id' => $officer->id, 'vehicle_type' => 'Vehicle '.$index,
+                'location' => 'Location '.$index,
+            ]);
+        }
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['status' => 'paid', 'location' => 'Excluded paid location']);
+        $this->actingAs($admin)->get(route('dashboard.analytics', [
+            'summary' => 'all', 'status' => 'unpaid', 'expand' => 'vehicles,locations,enforcers',
+        ]))->assertOk()
+            ->assertViewHas('expandedSections', ['vehicles', 'locations', 'enforcers'])
+            ->assertViewHas('vehicleTrends', fn ($rows) => $rows->count() === 7 && (int) $rows->sum('total') === 7)
+            ->assertViewHas('locationTrends', fn ($rows) => $rows->count() === 7 && (int) $rows->sum('total') === 7)
+            ->assertViewHas('enforcerTrends', fn ($rows) => $rows->count() === 7 && (int) $rows->sum('total') === 7)
+            ->assertSeeText('Vehicle 7')->assertSeeText('Location 7')->assertSeeText('Officer Example 7')
+            ->assertDontSeeText('Other vehicle types')->assertDontSeeText('Excluded paid location');
+    }
+
+    public function test_view_all_rankings_keeps_every_group_and_clamps_the_collapsed_page(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        foreach (ViolationCatalog::COMMON_GROUPS as $label) {
+            $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => $label]);
+        }
+        $response = $this->actingAs($admin)->get(route('dashboard.analytics', [
+            'summary' => 'all', 'expand' => 'violations,unknown,violations', 'page' => 999,
+        ]))->assertOk()->assertViewHas('expandedSections', ['violations'])
+            ->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 12)
+            ->assertViewHas('violationPage', fn ($page) => $page->currentPage() === 2);
+        foreach (ViolationCatalog::COMMON_GROUPS as $label) {
+            $response->assertSeeText($label);
+        }
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['expand' => ['vehicles']]))
+            ->assertOk()->assertViewHas('expandedSections', []);
+    }
+
+    public function test_other_violations_are_ranked_by_their_recorded_description_and_status(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $first = $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Defective brake', 'status' => 'paid']);
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Defective brake']);
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Reckless driving']);
+        $unspecified = $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Others']);
+        $unspecified->issuedViolations()->first()->update(['remarks' => 'Improper loading']);
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Others']);
+
+        // Two matching descriptions on one ticket still count that ticket only once.
+        $firstItem = $first->issuedViolations()->first();
+        $type = ViolationType::first();
+        $first->issuedViolations()->create([
+            'violation_issued_id' => $firstItem->violation_issued_id,
+            'violations_type_id' => $type->section_id, 'description_snapshot' => 'Defective brake',
+        ]);
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all']))
+            ->assertOk()
+            ->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 4
+                && $rows->first()->violation_type === 'Defective brake'
+                && (int) $rows->first()->total === 2 && (int) $rows->first()->resolved === 1)
+            ->assertSeeText('Defective brake')->assertSeeText('Reckless driving')
+            ->assertSeeText('Improper loading')->assertSeeText('Violation details not recorded')
+            ->assertDontSeeText('Others');
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all', 'status' => 'paid']))
+            ->assertOk()->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 1
+                && $rows->first()->violation_type === 'Defective brake' && (int) $rows->first()->total === 1);
+    }
+
+    public function test_legacy_combined_violations_join_the_same_named_rankings_without_changing_saved_records(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $descriptions = [
+            ['Illegal parking', 'unpaid'],
+            ["Illegal Parking, Disregarding Traffic Sign, Defective Headlight, Expired Driver's License", 'unpaid'],
+            ["Illegal Parking, Disregarding Traffic Sign, No Helmet, Defective Headlight, Expired Driver's License", 'paid'],
+            ["No Driver's License, Unregistered Vehicle, Illegal Parking, Disregarding Traffic Sign, No Helmet, Defective Headlight, Expired Driver's License", 'unpaid'],
+        ];
+        foreach ($descriptions as [$description, $status]) {
+            $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => $description, 'status' => $status]);
+        }
+        $savedItems = DB::table('ticket_violation_items')->orderBy('id')->get()->toArray();
+        $savedTickets = DB::table('Ticket_issued')->orderBy('id')->get()->toArray();
+        $response = $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all', 'expand' => 'violations']))
+            ->assertOk()->assertViewHas('periodViolationTotal', 4)
+            ->assertViewHas('assessedFines', 2000.0)
+            ->assertViewHas('violationTrends', function ($rows) {
+                $expected = ['Illegal parking' => 4, 'Disregarding Traffic Sign' => 3,
+                    'Defective Head Light' => 3, "Expired driver's license" => 3,
+                    'No helmet' => 2, 'Driving without D/L' => 1, 'Unregistered Vehicle' => 1];
+                if ($rows->count() !== count($expected)) {
+                    return false;
+                }
+                foreach ($expected as $label => $total) {
+                    $row = $rows->firstWhere('violation_type', $label);
+                    if ($row === null || $row->total !== $total || $row->resolved !== ($total > 1 ? 1 : 0)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            });
+        foreach (array_slice($descriptions, 1) as [$description]) {
+            $response->assertDontSeeText($description);
+        }
+        $this->assertEquals($savedItems, DB::table('ticket_violation_items')->orderBy('id')->get()->toArray());
+        $this->assertEquals($savedTickets, DB::table('Ticket_issued')->orderBy('id')->get()->toArray());
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all', 'status' => 'paid']))
+            ->assertOk()->assertViewHas('periodViolationTotal', 1)
+            ->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 5
+                && $rows->every(fn ($row) => $row->total === 1 && $row->resolved === 1));
+    }
+
+    public function test_a_violation_counts_once_per_ticket_across_legacy_lists_and_separate_items(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $ticket = $this->ticketAt(now()->format('Y-m-d H:i:s'), [
+            'violation_type' => "  illegal parking , ILLEGAL PARKING, No Helmet, Expired Driver's License  ",
+        ]);
+        $parking = ViolationIssued::where('label', 'Illegal parking')->firstOrFail();
+        $ticket->issuedViolations()->create([
+            'violation_issued_id' => $parking->id, 'description_snapshot' => 'Illegal Parking',
+        ]);
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all']))
+            ->assertOk()->assertViewHas('periodViolationTotal', 1)
+            ->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 3
+                && $rows->every(fn ($row) => $row->total === 1 && $row->resolved === 0));
+    }
+
+    public function test_comma_separated_legal_and_custom_descriptions_remain_one_offense(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $custom = 'Illegal parking, near the bridge';
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => $custom]);
+        $section = $this->ticketAt(now()->format('Y-m-d H:i:s'), ['violation_type' => 'Others']);
+        $sectionDescription = 'Defective headlights, taillights, stop lights, wiper and other accessories.';
+        $section->issuedViolations()->first()->update([
+            'violations_type_id' => 5, 'description_snapshot' => $sectionDescription,
+        ]);
+        // A snapshot remains authoritative even if its catalog description changes.
+        ViolationType::findOrFail(5)->update(['description' => 'Edited catalog description']);
+        $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all']))
+            ->assertOk()->assertViewHas('violationTrends', fn ($rows) => $rows->count() === 2
+                && $rows->every(fn ($row) => $row->total === 1))
+            ->assertSeeText($custom)->assertSeeText($sectionDescription)
+            ->assertDontSeeText('Edited catalog description');
     }
 
     private function ticketAt(string $createdAt, array $attributes = []): Violation

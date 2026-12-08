@@ -33,10 +33,12 @@ class NormalizedTicketTest extends TestCase
         $migration->down();
         $migration->up();
         $this->assertEquals($before, DB::table('ticket_violation_items')->where('ticket_issued_id', $ticket->id)->get()->toArray());
+        $sectionDescription = $ticket->issuedViolations->firstWhere('violations_type_id', 5)->description_snapshot;
         $this->actingAs(User::factory()->create(['role' => User::ROLE_ADMIN]))
             ->get(route('dashboard.analytics'))->assertOk()
-            ->assertViewHas('violationTrends', fn ($rows) => $rows->firstWhere('violation_type', 'Others')->total == 1
-                && $rows->firstWhere('violation_type', 'Driving without D/L')->total == 1);
+            ->assertViewHas('violationTrends', fn ($rows) => $rows->firstWhere('violation_type', $sectionDescription)?->total === 1
+                && $rows->firstWhere('violation_type', 'Driving without D/L')?->total === 1)
+            ->assertDontSeeText('Others');
     }
 
     public function test_corrected_groups_are_returned_by_the_api_and_old_pairs_are_rejected(): void
