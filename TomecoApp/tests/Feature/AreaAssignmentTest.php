@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\OperationalArea;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -66,6 +67,100 @@ class AreaAssignmentTest extends TestCase
 
         $this->actingAs($admin)->get(route('area-assignments.index', ['type' => 'officer', 'area' => 'Palo']))
             ->assertOk()->assertSee($paloOfficer->fullName)->assertDontSee($borgosOfficer->fullName);
+    }
+
+    public function test_create_mapped_area_and_edit_coverage_for_an_existing_assignment(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $officer = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Abucay']);
+        $circle = ['type' => 'circle', 'center' => ['lat' => 11.24, 'lng' => 125.0], 'radius' => 90];
+        $polygon = ['type' => 'polygon', 'vertices' => [
+            ['lat' => 11.24, 'lng' => 125.0], ['lat' => 11.241, 'lng' => 125.01], ['lat' => 11.242, 'lng' => 125.0],
+        ]];
+
+        $this->actingAs($admin)->get(route('area-assignments.index'))
+            ->assertOk()->assertSee('Search map')->assertSee('Area list')->assertSee('Coverage needed')
+            ->assertSee('Edit Abucay')->assertSee('Delete Abucay');
+        $this->post(route('area-assignments.areas.store'), ['name' => 'New post', 'coverage' => json_encode($circle)])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertEquals($circle, OperationalArea::where('name', 'New post')->firstOrFail()->coverage);
+
+        $legacy = OperationalArea::where('name', 'Abucay')->firstOrFail();
+        $this->put(route('area-assignments.areas.coverage', $legacy), ['coverage' => json_encode($polygon)])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertEquals($polygon, $legacy->fresh()->coverage);
+        $this->assertSame(['Abucay'], $officer->fresh()->assignedAreas());
+
+        $this->actingAs($officer)->put(route('area-assignments.areas.coverage', $legacy), ['coverage' => json_encode($circle)])->assertForbidden();
+    }
+
+    public function test_renaming_an_area_updates_current_primary_and_secondary_assignments(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $area = OperationalArea::where('name', 'Abucay')->firstOrFail();
+        $primary = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Abucay']);
+        $secondary = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Palo', 'additional_areas' => ['ABUCAY', 'Tacloban']]);
+
+        $this->actingAs($admin)->put(route('area-assignments.areas.coverage', $area), ['name' => 'Abucay Road'])
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('show_operational_areas', true);
+
+        $this->assertSame('Abucay Road', $area->fresh()->name);
+        $this->assertSame(['Abucay Road'], $primary->fresh()->assignedAreas());
+        $this->assertSame(['Palo', 'Abucay Road', 'Tacloban'], $secondary->fresh()->assignedAreas());
+    }
+
+    public function test_deleting_an_area_removes_it_from_assignments_and_promotes_the_next_area(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $area = OperationalArea::where('name', 'Abucay')->firstOrFail();
+        $primary = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Abucay', 'additional_areas' => ['Palo', 'Tacloban']]);
+        $secondary = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Palo', 'additional_areas' => ['Abucay']]);
+        $only = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Abucay']);
+
+        $this->actingAs($admin)->delete(route('area-assignments.areas.destroy', $area))
+            ->assertRedirect()->assertSessionHasNoErrors()->assertSessionHas('show_operational_areas', true);
+
+        $this->assertModelMissing($area);
+        $this->assertSame(['Palo', 'Tacloban'], $primary->fresh()->assignedAreas());
+        $this->assertSame(['Palo'], $secondary->fresh()->assignedAreas());
+        $this->assertSame([], $only->fresh()->assignedAreas());
+        $this->putJson(route('area-assignments.update', $primary), ['areas' => ['Abucay']])
+            ->assertUnprocessable()->assertJsonValidationErrors('areas.0');
+    }
+
+    public function test_supervisor_cannot_rename_or_delete_an_area_used_by_another_team(): void
+    {
+        $supervisor = User::factory()->create(['role' => User::ROLE_SUPERVISOR]);
+        $otherSupervisor = User::factory()->create(['role' => User::ROLE_SUPERVISOR]);
+        $officer = User::factory()->create(['role' => User::ROLE_OFFICER, 'area' => 'Abucay', 'supervisor_id' => $otherSupervisor->id]);
+        $area = OperationalArea::where('name', 'Abucay')->firstOrFail();
+        $update = route('area-assignments.areas.coverage', $area);
+        $delete = route('area-assignments.areas.destroy', $area);
+
+        $this->actingAs($supervisor)->get(route('area-assignments.index'))
+            ->assertOk()->assertSee('Edit coverage for Abucay')->assertDontSee('Delete Abucay');
+        $this->putJson($update, ['name' => 'Renamed'])->assertUnprocessable()->assertJsonValidationErrors('catalog');
+        $this->deleteJson($delete)->assertUnprocessable()->assertJsonValidationErrors('catalog');
+        $this->assertSame('Abucay', $officer->fresh()->area);
+
+        $this->actingAs($officer)->deleteJson($delete)->assertForbidden();
+        $this->actingAs($otherSupervisor)->delete($delete)->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertSame([], $officer->fresh()->assignedAreas());
+    }
+
+    public function test_new_areas_require_valid_coverage(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $this->actingAs($admin)->postJson(route('area-assignments.areas.store'), ['name' => 'Unmapped'])
+            ->assertUnprocessable()->assertJsonValidationErrors('coverage');
+
+        $crossing = ['type' => 'polygon', 'vertices' => [
+            ['lat' => 11.24, 'lng' => 125.0], ['lat' => 11.25, 'lng' => 125.01],
+            ['lat' => 11.24, 'lng' => 125.01], ['lat' => 11.25, 'lng' => 125.0],
+        ]];
+        $this->postJson(route('area-assignments.areas.store'), ['name' => 'Crossing', 'coverage' => json_encode($crossing)])
+            ->assertUnprocessable()->assertJsonValidationErrors('coverage');
+        $this->assertDatabaseMissing('operational_areas', ['name' => 'Crossing']);
     }
 
     public function test_enforcer_can_have_five_distinct_areas_and_be_filtered_by_any_of_them(): void

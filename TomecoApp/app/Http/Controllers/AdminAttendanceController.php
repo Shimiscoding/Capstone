@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\EnforcerAttendance;
 use App\Models\User;
 use App\Notifications\AttendanceTimeOutUpdated;
+use App\Services\AttendanceRules;
 use App\Services\OfficerLocationService;
 use App\Support\StaffDirectory;
 use Illuminate\Contracts\View\View;
@@ -55,9 +56,10 @@ class AdminAttendanceController extends Controller
     public function updateEnforcerTimeOut(
         Request $request,
         EnforcerAttendance $attendance,
+        AttendanceRules $rules,
     ): RedirectResponse|JsonResponse {
         $this->ensureAdmin($request);
-        $this->updateTimeOut($request, $attendance);
+        $this->updateTimeOut($request, $attendance, $rules->timezone());
 
         return $this->attendanceResponse($request, 'Enforcer attendance updated successfully.');
     }
@@ -97,6 +99,7 @@ class AdminAttendanceController extends Controller
     private function updateTimeOut(
         Request $request,
         EnforcerAttendance $attendance,
+        string $attendanceTimezone,
     ): void {
         $attributes = $request->validate([
             'time_in' => ['required', 'date_format:H:i'],
@@ -105,11 +108,11 @@ class AdminAttendanceController extends Controller
 
         $timeIn = Carbon::parse(
             $attendance->attendance_date->format('Y-m-d').' '.$attributes['time_in'],
-            config('app.timezone'),
+            $attendanceTimezone,
         );
         $timeOut = Carbon::parse(
             $attendance->attendance_date->format('Y-m-d').' '.$attributes['time_out'],
-            config('app.timezone'),
+            $attendanceTimezone,
         );
 
         abort_if($timeOut->lte($timeIn), 422, 'Time Out must be after Time In and cannot be the same time.');
@@ -118,7 +121,11 @@ class AdminAttendanceController extends Controller
         DB::transaction(function () use ($attendance, $staff, $timeIn, $timeOut): void {
             User::query()->lockForUpdate()->findOrFail($staff->id);
             $record = EnforcerAttendance::query()->lockForUpdate()->findOrFail($attendance->id);
-            $record->update(['time_in' => $timeIn, 'time_out' => $timeOut]);
+            $storageTimezone = config('app.timezone');
+            $record->update([
+                'time_in' => $timeIn->copy()->setTimezone($storageTimezone),
+                'time_out' => $timeOut->copy()->setTimezone($storageTimezone),
+            ]);
             app(OfficerLocationService::class)->stopSharingIfOffDuty($staff);
         });
 

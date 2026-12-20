@@ -175,7 +175,9 @@ class AnalyticsReport
             return [];
         }
         $option = $this->normalizeRankingLabel($offense->formOption->label);
-        if (! in_array(mb_strtolower($option, 'UTF-8'), ['other', 'others'], true)) {
+        $isOther = $offense->formOption->form_key === 'Others'
+            || ($offense->formOption->form_key === null && in_array(mb_strtolower($option, 'UTF-8'), ['other', 'others'], true));
+        if (! $isOther) {
             return [$option];
         }
 

@@ -26,12 +26,16 @@ class ViolationTypeController extends Controller
             ->orderBy('section_id');
         // Filter sections by their related printed form option.
         if (filled($validated['form_group'] ?? null)) {
-            $query->whereHas('formOption', fn ($options) => $options->where('label', $validated['form_group']));
+            $group = ViolationCatalog::groupFor($validated['form_group']);
+            $query->whereHas('formOption', fn ($options) => $options->where(fn ($options) => $options
+                ->where('label', $validated['form_group'])->orWhere('form_key', $group)));
         }
         $types = $query->paginate(100)->withQueryString();
 
-        return response()->json(['success' => true, 'form_options' => [...ViolationCatalog::COMMON_GROUPS, 'Others'],
-            'form_option_records' => ViolationIssued::query()->orderBy('sort_order')->get(),
+        $options = ViolationIssued::query()->orderBy('sort_order')->get();
+
+        return response()->json(['success' => true, 'form_options' => $options->pluck('label'),
+            'form_option_records' => $options,
             'data' => $types->items(), 'meta' => ['current_page' => $types->currentPage(), 'last_page' => $types->lastPage(), 'total' => $types->total()]]);
     }
 

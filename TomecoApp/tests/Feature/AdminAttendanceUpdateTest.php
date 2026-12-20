@@ -34,8 +34,14 @@ class AdminAttendanceUpdateTest extends TestCase
             ['time_in' => '08:15', 'time_out' => '17:30'],
         )->assertRedirect();
 
-        $this->assertSame('08:15', $enforcerAttendance->fresh()->time_in->format('H:i'));
-        $this->assertSame('17:30', $enforcerAttendance->fresh()->time_out->format('H:i'));
+        $updatedAttendance = $enforcerAttendance->fresh();
+        $this->assertSame('00:15', $updatedAttendance->time_in->utc()->format('H:i'));
+        $this->assertSame('09:30', $updatedAttendance->time_out->utc()->format('H:i'));
+        $this->actingAs($admin)->get(route('dashboard.attendance.enforcers.show', $enforcer))
+            ->assertOk()
+            ->assertSee('08:15:00 AM')
+            ->assertSee('05:30:00 PM')
+            ->assertSee('data-time-out="17:30"', false);
         $this->assertSame('Attendance updated', $enforcer->fresh()->notifications()->first()->data['title']);
         $this->assertStringContainsString('05:30 PM', $enforcer->fresh()->notifications()->first()->data['message']);
         $this->assertSame(1, $admin->fresh()->notifications()->count());

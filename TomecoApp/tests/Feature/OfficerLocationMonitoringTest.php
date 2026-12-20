@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Events\OfficerLocationUpdated;
 use App\Models\EnforcerAttendance;
 use App\Models\OfficerLocation;
+use App\Models\OperationalArea;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Foundation\Vite;
@@ -120,6 +121,42 @@ class OfficerLocationMonitoringTest extends TestCase
         }
     }
 
+    public function test_location_response_includes_saved_coverage_for_visible_officers_assignments(): void
+    {
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        [$otherSupervisor, $otherOfficer] = $this->onDutyOfficer();
+        $circle = ['type' => 'circle', 'center' => ['lat' => 11.2445, 'lng' => 125.0031], 'radius' => 125];
+        $polygon = ['type' => 'polygon', 'vertices' => [
+            ['lat' => 11.2441, 'lng' => 125.0031],
+            ['lat' => 11.2442, 'lng' => 125.0036],
+            ['lat' => 11.2446, 'lng' => 125.0032],
+        ]];
+        OperationalArea::create(['name' => 'Burgos St.', 'coverage' => $circle]);
+        OperationalArea::create(['name' => 'Avenida Veteranos', 'coverage' => $polygon]);
+        OperationalArea::create(['name' => 'Justice Romualdez St.']);
+        OperationalArea::create(['name' => 'Rizal Ave.', 'coverage' => $circle]);
+        OperationalArea::create(['name' => 'Zamora St.', 'coverage' => $circle]);
+
+        $officer->update(['area' => 'Burgos St.', 'additional_areas' => ['Avenida Veteranos', 'Justice Romualdez St.']]);
+        $otherOfficer->update(['area' => 'Rizal Ave.']);
+        $this->locationFor($officer, $supervisor);
+        $this->locationFor($otherOfficer, $otherSupervisor);
+
+        $this->actingAs($supervisor)->getJson(route('location-monitoring.officers'))
+            ->assertOk()
+            ->assertJsonCount(2, 'area_coverage')
+            ->assertJsonFragment(['name' => 'Burgos St.', 'coverage' => $circle])
+            ->assertJsonFragment(['name' => 'Avenida Veteranos', 'coverage' => $polygon])
+            ->assertJsonMissing(['name' => 'Rizal Ave.']);
+
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $this->actingAs($admin)->getJson(route('location-monitoring.officers'))
+            ->assertOk()
+            ->assertJsonCount(3, 'area_coverage')
+            ->assertJsonFragment(['name' => 'Rizal Ave.', 'coverage' => $circle])
+            ->assertJsonMissing(['name' => 'Zamora St.']);
+    }
+
     public function test_time_out_stops_location_sharing(): void
     {
         Event::fake([OfficerLocationUpdated::class]);
@@ -129,6 +166,113 @@ class OfficerLocationMonitoringTest extends TestCase
         $this->actingAs($supervisor)->post(route('supervisor.enforcers.time-out', $officer))->assertRedirect();
         $this->assertFalse(OfficerLocation::where('user_id', $officer->id)->firstOrFail()->is_sharing);
         Event::assertDispatched(OfficerLocationUpdated::class);
+    }
+
+    public function test_time_out_location_appears_without_a_live_tracking_record(): void
+    {
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        Sanctum::actingAs($officer);
+
+        $this->postJson('/api/officer/attendance/time-out', ['latitude' => 11.25, 'longitude' => 125.01])->assertOk();
+
+        $this->assertDatabaseCount('officer_locations', 0);
+        $this->actingAs($supervisor, 'web')->getJson(route('location-monitoring.officers'))
+            ->assertOk()
+            ->assertJsonCount(1, 'officers')
+            ->assertJsonPath('officers.0.id', $officer->id)
+            ->assertJsonPath('officers.0.status', 'off_duty')
+            ->assertJsonPath('officers.0.latitude', null)
+            ->assertJsonPath('officers.0.time_out_location', ['latitude' => 11.25, 'longitude' => 125.01]);
+
+        $otherSupervisor = User::factory()->create(['role' => User::ROLE_SUPERVISOR]);
+        $this->actingAs($otherSupervisor, 'web')->getJson(route('location-monitoring.officers'))
+            ->assertOk()->assertJsonCount(0, 'officers');
+    }
+
+    public function test_time_out_without_gps_does_not_use_the_last_live_point_for_verification(): void
+    {
+        Event::fake([OfficerLocationUpdated::class]);
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        $location = $this->locationFor($officer, $supervisor);
+        Sanctum::actingAs($officer);
+
+        $this->postJson('/api/officer/attendance/time-out')->assertOk()
+            ->assertJsonPath('attendance.time_out_location', null);
+
+        $this->actingAs($supervisor, 'web')->getJson(route('location-monitoring.officers'))
+            ->assertOk()
+            ->assertJsonPath('officers.0.status', 'off_duty')
+            ->assertJsonPath('officers.0.latitude', $location->latitude)
+            ->assertJsonPath('officers.0.time_out_location', null);
+    }
+
+    public function test_time_out_checks_every_mapped_area_and_saves_accuracy_and_result(): void
+    {
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        $officer->update(['area' => 'Other post', 'additional_areas' => ['Assigned post']]);
+        OperationalArea::create(['name' => 'Other post', 'coverage' => ['type' => 'circle', 'center' => ['lat' => 11.23, 'lng' => 125.0], 'radius' => 100]]);
+        $assigned = OperationalArea::create(['name' => 'Assigned post', 'coverage' => ['type' => 'circle', 'center' => ['lat' => 11.25, 'lng' => 125.0], 'radius' => 100]]);
+        Sanctum::actingAs($officer);
+
+        $this->postJson('/api/officer/attendance/time-out', ['latitude' => 11.25, 'longitude' => 125, 'accuracy' => 12.5])
+            ->assertOk()->assertJsonPath('attendance.time_out_accuracy', 12.5);
+
+        $assigned->update(['coverage' => ['type' => 'circle', 'center' => ['lat' => 11.26, 'lng' => 125.0], 'radius' => 100]]);
+        $this->actingAs($supervisor, 'web')->getJson(route('location-monitoring.officers'))
+            ->assertOk()->assertJsonPath('officers.0.time_out_accuracy', 12.5)
+            ->assertJsonPath('officers.0.time_out_area_check', ['status' => 'inside', 'area' => 'Assigned post']);
+    }
+
+    public function test_polygon_checks_clear_outside_borderline_and_missing_accuracy_fixes(): void
+    {
+        OperationalArea::create(['name' => 'Patrol zone', 'coverage' => ['type' => 'polygon', 'vertices' => [
+            ['lat' => 11.24, 'lng' => 125.0], ['lat' => 11.24, 'lng' => 125.01],
+            ['lat' => 11.25, 'lng' => 125.01], ['lat' => 11.25, 'lng' => 125.0],
+        ]]]);
+
+        $cases = [
+            [['latitude' => 11.245, 'longitude' => 125.005, 'accuracy' => 15], ['status' => 'inside', 'area' => 'Patrol zone']],
+            [['latitude' => 11.24995, 'longitude' => 125.005, 'accuracy' => 15], ['status' => 'unverified', 'reason' => 'near_boundary']],
+            [['latitude' => 11.25005, 'longitude' => 125.005, 'accuracy' => 15], ['status' => 'unverified', 'reason' => 'near_boundary']],
+            [['latitude' => 11.251, 'longitude' => 125.005, 'accuracy' => 15], ['status' => 'outside']],
+            [['latitude' => 11.251, 'longitude' => 125.005], ['status' => 'unverified', 'reason' => 'missing_accuracy', 'point_check' => ['status' => 'outside']]],
+            [['latitude' => 11.245, 'longitude' => 125.005], ['status' => 'unverified', 'reason' => 'missing_accuracy', 'point_check' => ['status' => 'inside', 'area' => 'Patrol zone']]],
+            [['latitude' => 11.251, 'longitude' => 125.005, 'accuracy' => 15], ['status' => 'unverified', 'reason' => 'unmapped_assignment'], ['Legacy post']],
+        ];
+
+        foreach ($cases as $case) {
+            [$coordinates, $result] = $case;
+            [, $officer] = $this->onDutyOfficer();
+            $officer->update(['area' => 'Patrol zone', 'additional_areas' => $case[2] ?? null]);
+            Sanctum::actingAs($officer);
+
+            $this->postJson('/api/officer/attendance/time-out', $coordinates)->assertOk();
+            $this->assertSame($result, $officer->enforcerAttendances()->firstOrFail()->time_out_area_check);
+        }
+    }
+
+    public function test_older_time_out_with_missing_accuracy_gets_a_point_preview_without_using_live_accuracy(): void
+    {
+        [$supervisor, $officer] = $this->onDutyOfficer();
+        $officer->update(['area' => 'Assigned post']);
+        OperationalArea::create(['name' => 'Assigned post', 'coverage' => [
+            'type' => 'circle', 'center' => ['lat' => 11.25, 'lng' => 125.0], 'radius' => 100,
+        ]]);
+        $this->locationFor($officer, $supervisor);
+        $savedCheck = ['status' => 'unverified', 'reason' => 'missing_accuracy'];
+        $attendance = $officer->enforcerAttendances()->firstOrFail();
+        $attendance->update([
+            'time_out' => now(), 'time_out_latitude' => 11.25, 'time_out_longitude' => 125.0, 'time_out_area_check' => $savedCheck,
+        ]);
+
+        $this->actingAs($supervisor, 'web')->getJson(route('location-monitoring.officers'))
+            ->assertOk()
+            ->assertJsonPath('officers.0.time_out_accuracy', null)
+            ->assertJsonPath('officers.0.time_out_area_check', $savedCheck + [
+                'point_check' => ['status' => 'inside', 'area' => 'Assigned post', 'current_coverage' => true],
+            ]);
+
+        $this->assertSame($savedCheck, $attendance->fresh()->time_out_area_check);
     }
 
     public function test_officer_details_link_routes_each_viewer_to_a_page_they_can_open(): void

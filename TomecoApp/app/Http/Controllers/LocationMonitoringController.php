@@ -2,8 +2,8 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\OfficerLocation;
 use App\Models\OfficerLocationHistory;
+use App\Models\OperationalArea;
 use App\Models\User;
 use App\Services\AttendanceRules;
 use App\Services\OfficerLocationService;
@@ -27,13 +27,18 @@ class LocationMonitoringController extends Controller
     {
         $viewer = $request->user();
         $this->authorizeViewer($viewer);
-        $officers = $this->authorizedLocations($viewer, $rules->date())->get()->map(fn ($location) => OfficerLocationData::make($location, $service))->values();
+        $officers = $this->authorizedOfficers($viewer, $rules->date())->get()
+            ->map(fn (User $officer) => OfficerLocationData::make($officer, $officer->currentLocation, $service));
         $statuses = $officers->countBy('status');
+        $assignedAreaNames = $officers->pluck('assigned_areas')->flatten()->unique()->values()->all();
+        $areaCoverage = OperationalArea::query()->whereIn('name', $assignedAreaNames)
+            ->whereNotNull('coverage')->get(['name', 'coverage']);
 
         return response()->json([
             'officers' => $officers,
             'teams' => $officers->whereNotNull('team_id')->unique('team_id')->map(fn ($item) => ['id' => $item['team_id'], 'name' => $item['team']])->values(),
             'areas' => $officers->pluck('area')->filter()->unique()->sort()->values(),
+            'area_coverage' => $areaCoverage,
             'summary' => ['on_duty' => $officers->where('on_duty', true)->count(), 'offline' => ($statuses['offline'] ?? 0) + ($statuses['delayed'] ?? 0), 'active_teams' => $officers->where('on_duty', true)->pluck('team_id')->filter()->unique()->count(), 'alerts' => ($statuses['offline'] ?? 0) + $officers->where('low_accuracy', true)->count()],
             'server_time' => now()->toIso8601String(),
         ]);
@@ -56,10 +61,13 @@ class LocationMonitoringController extends Controller
         return to_route($viewer->isAdmin() ? 'dashboard.users.enforcers.show' : 'supervisor.enforcers.attendance', $officer);
     }
 
-    private function authorizedLocations(User $viewer, string $date): Builder
+    private function authorizedOfficers(User $viewer, string $date): Builder
     {
-        return OfficerLocation::query()->whereHas('officer', fn (Builder $query) => $query->where('role', User::ROLE_OFFICER)->when($viewer->isSupervisor(), fn (Builder $query) => $query->where('supervisor_id', $viewer->id)))
-            ->with(['officer.supervisor', 'officer.enforcerAttendances' => fn ($query) => $query->forDutyDate($date)->limit(1)]);
+        return User::query()->where('role', User::ROLE_OFFICER)
+            ->when($viewer->isSupervisor(), fn (Builder $query) => $query->where('supervisor_id', $viewer->id))
+            ->where(fn (Builder $query) => $query->has('currentLocation')->orWhereHas('enforcerAttendances',
+                fn (Builder $attendance) => $attendance->whereDate('attendance_date', $date)->whereNotNull('time_out')))
+            ->with(['supervisor', 'currentLocation', 'enforcerAttendances' => fn ($attendance) => $attendance->forDutyDate($date)->limit(1)]);
     }
 
     private function authorizeViewer(User $viewer): void

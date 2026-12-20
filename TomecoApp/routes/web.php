@@ -16,6 +16,7 @@ use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\StaffController;
 use App\Http\Controllers\SupervisorTeamController;
 use App\Http\Controllers\TicketEvidenceController;
+use App\Http\Controllers\ViolationCatalogController;
 use App\Http\Controllers\ViolationRecordsController;
 use App\Http\Middleware\EnsureApiAccountActive;
 use App\Http\Middleware\EnsureUserCanAccessWebsite;
@@ -54,6 +55,13 @@ Route::middleware('auth')->group(function (): void {
         Route::get('/dashboard/search', DashboardSearchController::class)->name('dashboard.search');
         Route::get('/dashboard/cashier', [CashierDashboardController::class, 'index'])->name('cashier.dashboard');
         Route::get('/dashboard/audit-logs', [AuditLogController::class, 'index'])->name('dashboard.audit-logs');
+        Route::controller(ViolationCatalogController::class)->prefix('dashboard/violations')->name('dashboard.violations.')->group(function (): void {
+            Route::get('/', 'index')->name('index');
+            Route::post('/categories', 'storeCategory')->name('categories.store');
+            Route::post('/sections', 'storeSection')->name('sections.store');
+            Route::put('/categories/{category}', 'updateCategory')->name('categories.update');
+            Route::put('/sections/{section}', 'updateSection')->name('sections.update');
+        });
         Route::controller(ViolationRecordsController::class)->prefix('dashboard')->name('dashboard.')->group(function (): void {
             Route::get('/analytics', 'analytics')->name('analytics');
             Route::get('/violation-records', 'violationRecords')->name('violation-records');
@@ -73,6 +81,8 @@ Route::middleware('auth')->group(function (): void {
         Route::controller(AreaAssignmentController::class)->prefix('area-assignments')->name('area-assignments.')->group(function (): void {
             Route::get('/', 'index')->name('index');
             Route::post('/areas', 'storeArea')->name('areas.store');
+            Route::put('/areas/{operationalArea}', 'updateArea')->name('areas.coverage');
+            Route::delete('/areas/{operationalArea}', 'destroyArea')->name('areas.destroy');
             Route::put('/staff/{staff}', 'update')->name('update');
         });
 

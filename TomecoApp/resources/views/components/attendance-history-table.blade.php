@@ -1,4 +1,4 @@
-@props(['staff', 'attendances'])
+@props(['staff', 'attendances', 'timezone' => config('app.timezone')])
 @php
     $canManage = auth()->user()->isAdmin();
 @endphp
@@ -17,12 +17,18 @@
             </tr></thead>
             <tbody>
                 @forelse ($attendances as $attendance)
+                    @php
+                        $times = [
+                            'time_in' => $attendance->time_in?->setTimezone($timezone),
+                            'time_out' => $attendance->time_out?->setTimezone($timezone),
+                        ];
+                    @endphp
                     <tr>
                         <th scope="row"><span class="attendance-cell-value">{{ $attendance->attendance_date->format('M d, Y') }}</span><small class="attendance-cell-detail">{{ $attendance->attendance_date->format('l') }}</small></th>
                         <td>{{ $attendance->dutyLabel() }}</td>
                         @foreach (['time_in' => 'Time in', 'time_out' => 'Time out'] as $field => $label)
                             <td>
-                                <span class="attendance-cell-value">{{ $attendance->$field?->format('h:i:s A') ?? '—' }}</span>
+                                <span class="attendance-cell-value">{{ $times[$field]?->format('h:i:s A') ?? '—' }}</span>
                                 @if ($attendance->{$field.'_latitude'} !== null && $attendance->{$field.'_longitude'} !== null)
                                     <a class="attendance-cell-detail attendance-map-link" href="https://www.google.com/maps?q={{ $attendance->{$field.'_latitude'} }},{{ $attendance->{$field.'_longitude'} }}" target="_blank" rel="noopener noreferrer" aria-label="{{ $label }} location for {{ $attendance->attendance_date->format('M d, Y') }}, {{ $attendance->dutyLabel() }} duty (opens in a new tab)">Open map</a>
                                 @else
@@ -34,7 +40,7 @@
                         <td><span class="attendance-state {{ $attendance->time_out ? 'is-complete' : 'is-active' }}">{{ $attendance->time_out ? 'Completed' : 'Timed in' }}</span></td>
                         @if ($canManage)
                             <td><div class="attendance-row-actions">
-                                <button type="button" class="attendance-record-button" data-attendance-edit data-url="{{ route('dashboard.attendance.enforcers.time-out', $attendance) }}" data-label="{{ $attendance->attendance_date->format('l, M d, Y') }} · {{ $attendance->dutyLabel() }} duty" data-time-in="{{ $attendance->time_in?->format('H:i') }}" data-time-out="{{ $attendance->time_out?->format('H:i') }}" aria-label="Edit attendance for {{ $attendance->attendance_date->format('M d, Y') }}, {{ $attendance->dutyLabel() }} duty">Edit</button>
+                                <button type="button" class="attendance-record-button" data-attendance-edit data-url="{{ route('dashboard.attendance.enforcers.time-out', $attendance) }}" data-label="{{ $attendance->attendance_date->format('l, M d, Y') }} · {{ $attendance->dutyLabel() }} duty" data-time-in="{{ $times['time_in']?->format('H:i') }}" data-time-out="{{ $times['time_out']?->format('H:i') }}" aria-label="Edit attendance for {{ $attendance->attendance_date->format('M d, Y') }}, {{ $attendance->dutyLabel() }} duty">Edit</button>
                                 <button type="button" class="attendance-record-button is-danger" data-attendance-delete data-url="{{ route('dashboard.attendance.enforcers.destroy', $attendance) }}" data-label="{{ $attendance->attendance_date->format('l, M d, Y') }} · {{ $attendance->dutyLabel() }} duty" aria-label="Delete attendance for {{ $attendance->attendance_date->format('M d, Y') }}, {{ $attendance->dutyLabel() }} duty">Delete</button>
                             </div></td>
                         @endif

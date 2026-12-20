@@ -39,7 +39,7 @@
             @php($issued = $violation->created_at?->copy()->setTimezone('Asia/Manila'))
             <tr>
                 <td><a class="ticket-id" href="{{ route('dashboard.violation-records.show', $violation) }}" aria-label="View complete ticket {{ $violation->display_ticket_number }}">{{ $violation->display_ticket_number }}</a><small>{{ $issued?->format('h:i A') ?? '—' }}</small></td>
-                <td><a class="driver-name" href="{{ route('dashboard.violation-records.motorist', $violation) }}">{{ $violation->full_name ?: 'Unknown driver' }}</a><small>{{ $violation->license_number ?: 'No permit recorded' }}</small></td>
+                <td><a class="driver-name" href="{{ route('dashboard.violation-records.motorist', $violation) }}">{{ $violation->full_name ?: 'Unknown driver' }}</a><small>{{ $violation->license_number ?: 'No permit recorded' }}</small><small>{{ $violation->driver_offense_label }}</small></td>
                 <td><span class="plate">{{ $violation->plate_number ?: '—' }}</span><small>{{ $violation->vehicle_type ?: 'Not specified' }}</small></td>
                 <td><strong>{{ $violation->violation_type ?: 'Not recorded' }}</strong><small>{{ $violation->location ?: 'Location not recorded' }}</small></td>
                 <td><strong>{{ $violation->enforcer_name ?: $violation->enforcer?->fullName ?: 'Not recorded' }}</strong><small>{{ filled($violation->enforcer_signature) ? 'Signature recorded' : 'Signature missing' }}</small></td>

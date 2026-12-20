@@ -1,4 +1,5 @@
 import './bootstrap';
+import {createTimeOutAreaChecker} from './location-monitoring-area-check';
 
 const root = document.getElementById('locationMonitor');
 
@@ -11,6 +12,10 @@ if (root) {
     const portraitImages = new Map();
     const subscriptions = new Set();
     let authorizedTeamIds = [];
+    let areaCoverage = new Map();
+    let areaOverlays = [];
+    let displayedCoverage = '';
+    let areaBounds = null;
     let map;
     let selectedId = null;
     let serverOffset = 0;
@@ -22,10 +27,28 @@ if (root) {
     let lastListMarkup = '';
 
     const elements = Object.fromEntries(['liveConnection','summaryOnDuty','summaryOffline','summaryOffDuty','summaryTeams','summaryAlerts','officerSearch','clearOfficerSearch','teamFilter','statusFilter','areaFilter','refreshLocations','fitAllLocations','officerList','officerCount','mapStatus','toggleOfficerPanel','officerPanelBody','selectedOfficer','selectedOfficerContent','closeOfficerDetails','locationDataStatus'].map(id => [id, document.getElementById(id)]));
+    const timeOutAreaChecker = createTimeOutAreaChecker({geocode: root.dataset.mapKey ? undefined : null, onChange: refreshTimeOutAreas});
     const statusText = { active: 'Live', delayed: 'Location Delayed', offline: 'Offline', off_duty: 'Off Duty' };
     const colors = { active: '#18864b', delayed: '#d69000', offline: '#c23832', off_duty: '#596270' };
+    const verificationReasons = {
+        missing_location: 'No GPS location was saved at time-out.',
+        missing_assignment: 'The officer has no assigned areas.',
+        lookup_unavailable: 'The address lookup was unavailable. Use Refresh to retry.',
+        uncertain_assignment: 'An assigned area could not be identified on the map.',
+        uncertain_location: 'The saved GPS point could not be matched to a comparable street or area.',
+        missing_accuracy: 'The app did not report GPS accuracy for this time-out.',
+        near_boundary: 'The GPS accuracy estimate overlaps an assigned boundary.',
+        unmapped_assignment: 'Map coverage is missing for one or more assigned areas.',
+    };
+    const timeOutBadges = {
+        inside: {label: 'Within assigned area', symbol: '✓', color: '#166534'},
+        outside: {label: 'Outside assigned area', symbol: '!'},
+        unverified: {label: 'Time-out area unverified', symbol: '?', color: '#8a5a00'},
+    };
     const now = () => Date.now() + serverOffset;
     const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[character]));
+    const assignedAreaNames = officer => Array.isArray(officer.assigned_areas) ? officer.assigned_areas : officer.area ? [officer.area] : [];
+    const coverageFor = name => areaCoverage.get(name.toLowerCase());
     const ageText = timestamp => {
         if (!timestamp) return 'Location unavailable';
         const seconds = Math.max(0, Math.floor((now() - new Date(timestamp).getTime()) / 1000));
@@ -34,7 +57,8 @@ if (root) {
         if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
         return `${Math.floor(seconds / 3600)} hr ago`;
     };
-    const timeText = timestamp => timestamp ? new Date(timestamp).toLocaleTimeString('en-PH', {hour:'numeric',minute:'2-digit',timeZone:'Asia/Manila'}) : 'Unavailable';
+    const validTimestamp = timestamp => timestamp != null && String(timestamp).trim() !== '' && Number.isFinite(new Date(timestamp).getTime());
+    const timeText = timestamp => validTimestamp(timestamp) ? new Date(timestamp).toLocaleTimeString('en-PH', {hour:'numeric',minute:'2-digit',timeZone:'Asia/Manila'}) : 'Unavailable';
     const computedStatus = officer => {
         if (!officer.on_duty || !officer.is_sharing) return 'off_duty';
         const age = Math.max(0, (now() - new Date(officer.received_at).getTime()) / 1000);
@@ -58,24 +82,109 @@ if (root) {
         ctx.beginPath(); ctx.arc(40, 40, 36, 0, Math.PI * 2); ctx.strokeStyle = colors[officer.status]; ctx.lineWidth = 6; ctx.stroke();
         return {url: canvas.toDataURL(), scaledSize: new google.maps.Size(40, 40), anchor: new google.maps.Point(20, 20)};
     }
-    function portraitIcon(officer) {
+    // Preserve the portrait center as the geographic anchor when the tag is present.
+    const timeOutMarker = {
+        width: 192, height: 96, scale: 2,
+        tagX: 2, tagY: 2, tagWidth: 188, tagHeight: 42, radiusFallback: 8,
+        avatarX: 76, avatarY: 52, avatarSize: 40, anchorX: 96, anchorY: 72,
+        textX: 12, headingY: 18, timeY: 34, headingSize: 12, timeSize: 10,
+        badgeX: 110, badgeY: 60, badgeRadius: 10, badgeSize: 14, stroke: 2,
+    };
+    function markerTheme() {
+        const style = getComputedStyle(root);
+        return {
+            accent: style.getPropertyValue('--accent').trim(),
+            panel: style.getPropertyValue('--panel').trim(),
+            text: style.getPropertyValue('--text').trim(),
+            muted: style.getPropertyValue('--muted').trim(),
+            line: style.getPropertyValue('--line').trim(),
+            radius: Number.parseFloat(style.getPropertyValue('--radius-surface')) || timeOutMarker.radiusFallback,
+            font: style.fontFamily,
+        };
+    }
+    function roundedTag(ctx, x, y, width, height, radius) {
+        const corner = Math.min(radius, width / 2, height / 2);
+        ctx.beginPath(); ctx.moveTo(x + corner, y); ctx.lineTo(x + width - corner, y);
+        ctx.quadraticCurveTo(x + width, y, x + width, y + corner); ctx.lineTo(x + width, y + height - corner);
+        ctx.quadraticCurveTo(x + width, y + height, x + width - corner, y + height); ctx.lineTo(x + corner, y + height);
+        ctx.quadraticCurveTo(x, y + height, x, y + height - corner); ctx.lineTo(x, y + corner);
+        ctx.quadraticCurveTo(x, y, x + corner, y); ctx.closePath();
+    }
+    function timeOutIcon(officer, badge, image) {
+        const dimensions = timeOutMarker;
+        const theme = markerTheme();
+        const badgeColor = badge.color ?? theme.accent;
+        const canvas = document.createElement('canvas');
+        canvas.width = dimensions.width * dimensions.scale; canvas.height = dimensions.height * dimensions.scale;
+        const ctx = canvas.getContext('2d'); ctx.scale(dimensions.scale, dimensions.scale);
+        ctx.beginPath(); ctx.moveTo(dimensions.anchorX, dimensions.tagY + dimensions.tagHeight);
+        ctx.lineTo(dimensions.anchorX, dimensions.avatarY); ctx.strokeStyle = theme.line; ctx.lineWidth = dimensions.stroke; ctx.stroke();
+        roundedTag(ctx, dimensions.tagX, dimensions.tagY, dimensions.tagWidth, dimensions.tagHeight, theme.radius);
+        ctx.fillStyle = theme.panel; ctx.fill(); ctx.strokeStyle = theme.line; ctx.lineWidth = dimensions.stroke; ctx.stroke();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.font = `650 ${dimensions.headingSize}px ${theme.font}`; ctx.fillStyle = badgeColor;
+        ctx.fillText(badge.label, dimensions.textX, dimensions.headingY);
+        ctx.font = `400 ${dimensions.timeSize}px ${theme.font}`; ctx.fillStyle = theme.muted;
+        const time = timeText(officer.time_out);
+        ctx.fillText(officer.time_out_location ? `Time-out · ${time}` : `${time} · Last known location`, dimensions.textX, dimensions.timeY);
+        const avatarX = dimensions.avatarX + dimensions.avatarSize / 2;
+        const avatarY = dimensions.avatarY + dimensions.avatarSize / 2;
+        ctx.beginPath(); ctx.arc(avatarX, avatarY, 17, 0, Math.PI * 2); ctx.fillStyle = theme.panel; ctx.fill();
+        const initials = officer.name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+        ctx.fillStyle = theme.text; ctx.font = `600 ${initials.length > 1 ? 12 : 14}px ${theme.font}`;
+        ctx.textAlign = 'center'; ctx.fillText(initials, avatarX, avatarY);
+        if (image) {
+            ctx.save(); ctx.beginPath(); ctx.arc(avatarX, avatarY, 17, 0, Math.PI * 2); ctx.clip();
+            const size = Math.min(image.naturalWidth, image.naturalHeight);
+            ctx.drawImage(image, (image.naturalWidth - size) / 2, (image.naturalHeight - size) / 2, size, size, dimensions.avatarX + 3, dimensions.avatarY + 3, 34, 34);
+            ctx.restore();
+        }
+        ctx.beginPath(); ctx.arc(avatarX, avatarY, 18, 0, Math.PI * 2);
+        ctx.strokeStyle = colors[officer.status]; ctx.lineWidth = 3; ctx.stroke();
+        ctx.beginPath(); ctx.arc(dimensions.badgeX, dimensions.badgeY, dimensions.badgeRadius, 0, Math.PI * 2);
+        ctx.fillStyle = badgeColor; ctx.fill(); ctx.strokeStyle = theme.panel; ctx.lineWidth = dimensions.stroke; ctx.stroke();
+        ctx.fillStyle = theme.panel; ctx.font = `650 ${dimensions.badgeSize}px ${theme.font}`;
+        ctx.fillText(badge.symbol, dimensions.badgeX, dimensions.badgeY);
+        return {url: canvas.toDataURL(), scaledSize: new google.maps.Size(dimensions.width, dimensions.height), anchor: new google.maps.Point(dimensions.anchorX, dimensions.anchorY)};
+    }
+    function refreshPortraitMarkers(url) {
+        Object.keys(officerMarkers).forEach(id => {
+            const officer = officers.get(Number(id));
+            if (officer?.profile_photo_url === url) refreshMarker(officer);
+        });
+    }
+    function portraitIcon(officer, badge) {
         const url = officer.profile_photo_url;
-        if (!url) return initialsIcon(officer);
-        if (!portraitImages.has(url)) {
+        if (url && !portraitImages.has(url)) {
             portraitImages.set(url, null);
             const image = new Image();
-            image.onload = () => { portraitImages.set(url, image); upsertMarker(officers.get(Number(officer.id)) || officer); };
+            image.crossOrigin = 'anonymous';
+            image.onload = () => {
+                portraitImages.set(url, image.naturalWidth > 0 && image.naturalHeight > 0 ? image : false);
+                refreshPortraitMarkers(url);
+            };
+            image.onerror = () => { portraitImages.set(url, false); refreshPortraitMarkers(url); };
             image.src = url;
         }
         const image = portraitImages.get(url);
+        if (badge) {
+            try { return timeOutIcon(officer, badge, image); }
+            catch {
+                // Keep the result visible if the portrait cannot be drawn.
+                if (image) portraitImages.set(url, false);
+                return timeOutIcon(officer, badge, null);
+            }
+        }
         if (!image) return initialsIcon(officer);
         const canvas = document.createElement('canvas'); canvas.width = canvas.height = 80;
         const ctx = canvas.getContext('2d');
         ctx.save(); ctx.beginPath(); ctx.arc(40, 40, 34, 0, Math.PI * 2); ctx.clip();
         const size = Math.min(image.naturalWidth, image.naturalHeight);
-        ctx.drawImage(image, (image.naturalWidth - size) / 2, (image.naturalHeight - size) / 2, size, size, 6, 6, 68, 68);
+        try { ctx.drawImage(image, (image.naturalWidth - size) / 2, (image.naturalHeight - size) / 2, size, size, 6, 6, 68, 68); }
+        catch { portraitImages.set(url, false); return initialsIcon(officer); }
         ctx.restore(); ctx.beginPath(); ctx.arc(40, 40, 36, 0, Math.PI * 2); ctx.strokeStyle = colors[officer.status]; ctx.lineWidth = 6; ctx.stroke();
-        return {url: canvas.toDataURL(), scaledSize: new google.maps.Size(40, 40), anchor: new google.maps.Point(20, 20)};
+        try { return {url: canvas.toDataURL(), scaledSize: new google.maps.Size(40, 40), anchor: new google.maps.Point(20, 20)}; }
+        catch { portraitImages.set(url, false); return initialsIcon(officer); }
     }
     function markerPosition(officer) {
         const timeoutLocation = officer.status === 'off_duty' ? officer.time_out_location : null;
@@ -83,24 +192,99 @@ if (root) {
         const longitude = timeoutLocation?.longitude ?? officer.longitude;
         return latitude == null || longitude == null ? null : {lat: Number(latitude), lng: Number(longitude)};
     }
-    function markerTitle(officer) {
-        return officer.status === 'off_duty' && officer.time_out
+    function markerTitle(officer, badge, result) {
+        if (badge) {
+            const detail = result.area || verificationReasons[result.reason];
+            return `${officer.name} — ${badge.label} · ${timeText(officer.time_out)} (Asia/Manila)${detail ? ` · ${detail}` : ''}`;
+        }
+        return officer.status === 'off_duty' && validTimestamp(officer.time_out)
             ? `${officer.name} — Clocked out at ${timeText(officer.time_out)}`
             : `${officer.name} — ${statusText[officer.status]}`;
+    }
+    function refreshMarker(officer) {
+        const marker = officerMarkers[officer.id];
+        if (!marker) return;
+        officer.status = computedStatus(officer);
+        const result = officer.status === 'off_duty' && validTimestamp(officer.time_out) ? timeOutAreaChecker.get(officer) : null;
+        const badge = result && timeOutBadges[result.status];
+        marker.setIcon(portraitIcon(officer, badge));
+        marker.setTitle(markerTitle(officer, badge, result));
+    }
+    function refreshMarkers() {
+        Object.keys(officerMarkers).forEach(id => {
+            const officer = officers.get(Number(id));
+            if (officer) refreshMarker(officer);
+        });
+    }
+    function refreshTimeOutAreas() {
+        refreshMarkers();
+        renderSelected();
+    }
+
+    function pointCheckText(point) {
+        if (!point) return '';
+        const prefix = point.current_coverage ? 'Using the current map boundaries, the saved GPS point' : 'The saved GPS point';
+        if (point.status === 'inside') return `${prefix} falls inside ${point.area}.`;
+        if (point.status === 'outside') return `${prefix} falls outside the mapped assigned areas.`;
+        if (point.status === 'boundary') return `${prefix} falls on a mapped assigned boundary.`;
+        return '';
     }
 
     function infoContent(officer) {
         const speed = officer.speed == null ? '' : `<dt>Speed</dt><dd>${(officer.speed * 3.6).toFixed(1)} km/h</dd>`;
-        const accuracy = officer.accuracy == null ? '' : `<dt>GPS Accuracy</dt><dd>±${Math.round(officer.accuracy)} m${officer.low_accuracy ? ' · Low accuracy' : ''}</dd>`;
+        const accuracy = officer.time_out
+            ? officer.time_out_accuracy == null ? '' : `<dt>Time-out GPS accuracy</dt><dd>±${Math.ceil(officer.time_out_accuracy)} m</dd>`
+            : officer.accuracy == null ? '' : `<dt>GPS Accuracy</dt><dd>±${Math.round(officer.accuracy)} m${officer.low_accuracy ? ' · Low accuracy' : ''}</dd>`;
         const personnel = officer.personnel_id ? `<dt>Personnel ID</dt><dd>${escapeHtml(officer.personnel_id)}</dd>` : '';
-        const assignedAreas = Array.isArray(officer.assigned_areas) ? officer.assigned_areas : officer.area ? [officer.area] : [];
-        const assignedAreasMarkup = assignedAreas.length ? assignedAreas.map(escapeHtml).join('<br>') : 'Not assigned';
+        const assignedAreas = assignedAreaNames(officer);
+        const assignedAreasMarkup = assignedAreas.length
+            ? assignedAreas.map(name => `${escapeHtml(name)}${coverageFor(name) ? '' : ' · No saved boundary'}`).join('<br>')
+            : 'Not assigned';
         const positionText = officer.time_out_location ? 'Clock-out location' : officer.latitude == null || officer.longitude == null ? 'Not available' : officer.status === 'active' ? 'Latest reported location' : 'Last known location';
-        return `<div class="selected-officer-head">${avatar(officer)}<div><h3>${escapeHtml(officer.name)}</h3><span class="map-status-label status-${officer.status}">${statusText[officer.status]}</span></div></div><dl>${personnel}<dt>Team</dt><dd>${escapeHtml(officer.team)}</dd><dt>Assigned area</dt><dd>${assignedAreasMarkup}</dd><dt>Supervisor</dt><dd>${escapeHtml(officer.supervisor || 'Not assigned')}</dd><dt>Time in</dt><dd>${timeText(officer.time_in)}</dd>${officer.time_out ? `<dt>Time out</dt><dd>${timeText(officer.time_out)}</dd>` : ''}<dt>Last reported</dt><dd>${ageText(officer.received_at)}</dd>${accuracy}${speed}<dt>Position</dt><dd>${positionText}</dd></dl><a href="${escapeHtml(officer.details_url)}">View officer details</a>`;
+        const timeOutArea = timeOutAreaChecker.get(officer);
+        const remarks = {
+            outside: timeOutArea.area ? `Timed out in a different area: ${timeOutArea.area}.` : 'Timed out outside the assigned areas.',
+            inside: timeOutArea.area ? `Timed out within ${timeOutArea.area}.` : 'Timed out in an assigned area.',
+            pending: 'Checking time-out area…',
+            unverified: 'Time-out area could not be verified.',
+        };
+        const remark = remarks[timeOutArea.status];
+        const remarksMarkup = remark ? `<dt>Remarks</dt><dd aria-live="polite">${[
+            remark, verificationReasons[timeOutArea.reason], pointCheckText(timeOutArea.point_check),
+        ].filter(Boolean).map(escapeHtml).join('<br>')}</dd>` : '';
+        return `<div class="selected-officer-head">${avatar(officer)}<div><h3>${escapeHtml(officer.name)}</h3><span class="map-status-label status-${officer.status}">${statusText[officer.status]}</span></div></div><dl>${personnel}<dt>Team</dt><dd>${escapeHtml(officer.team)}</dd><dt>Assigned area</dt><dd>${assignedAreasMarkup}</dd><dt>Supervisor</dt><dd>${escapeHtml(officer.supervisor || 'Not assigned')}</dd><dt>Time in</dt><dd>${timeText(officer.time_in)}</dd>${officer.time_out ? `<dt>Time out</dt><dd>${timeText(officer.time_out)}</dd>` : ''}${remarksMarkup}<dt>Last reported</dt><dd>${ageText(officer.received_at)}</dd>${accuracy}${speed}<dt>Position</dt><dd>${positionText}</dd></dl><a href="${escapeHtml(officer.details_url)}">View officer details</a>`;
+    }
+    function renderAreaCoverage(officer) {
+        if (!map) return;
+        const mappedAreas = officer
+            ? assignedAreaNames(officer).map(name => [name, coverageFor(name)]).filter(([, coverage]) => coverage)
+            : [];
+        const coverageKey = JSON.stringify(mappedAreas);
+        if (coverageKey === displayedCoverage) return;
+
+        areaOverlays.forEach(overlay => overlay.setMap(null));
+        areaOverlays = [];
+        displayedCoverage = coverageKey;
+        areaBounds = mappedAreas.length ? new google.maps.LatLngBounds() : null;
+        const accent = getComputedStyle(root).getPropertyValue('--accent').trim();
+        const style = {map, strokeColor: accent, fillColor: accent, strokeWeight: 2, fillOpacity: 0.16, clickable: false};
+
+        for (const [name, coverage] of mappedAreas) {
+            if (coverage.type === 'circle') {
+                const {center, radius} = coverage;
+                const circle = new google.maps.Circle({...style, center, radius});
+                areaBounds.union(circle.getBounds());
+                areaOverlays.push(circle, new google.maps.Marker({map, position: center, title: name, clickable: false, zIndex: 0}));
+            } else {
+                areaOverlays.push(new google.maps.Polygon({...style, paths: coverage.vertices}));
+                coverage.vertices.forEach(point => areaBounds.extend(point));
+            }
+        }
     }
     function renderSelected() {
         const officer = officers.get(selectedId);
         elements.selectedOfficer.hidden = !officer;
+        renderAreaCoverage(officer);
         if (!officer) return;
         const markup = infoContent(officer);
         if (elements.selectedOfficerContent.innerHTML !== markup) {
@@ -128,30 +312,45 @@ if (root) {
             setRosterCollapsed(true);
             elements.closeOfficerDetails.focus({preventScroll:true});
         }
-        if (!map || !officerMarkers[id]) return;
+        focusSelectedOfficer();
+    }
+    function focusSelectedOfficer() {
+        if (!map) return;
+        const position = officerMarkers[selectedId]?.getPosition();
+        const surface = root.querySelector('.location-main');
+        if (areaBounds) {
+            const bounds = new google.maps.LatLngBounds().union(areaBounds);
+            if (position) bounds.extend(position);
+            map.fitBounds(bounds, {
+                top: 84, right: 64,
+                bottom: Math.min(elements.selectedOfficer.offsetHeight + 56, surface.clientHeight - 184),
+                left: !rosterCollapsed && surface.clientWidth > 600 ? 350 : 48,
+            });
+            return;
+        }
+        if (!position) return;
         map.setZoom(16);
         const projection = map.getProjection();
-        const point = projection?.fromLatLngToPoint(officerMarkers[id].getPosition());
+        const point = projection?.fromLatLngToPoint(position);
         // Keep the selected marker beside the roster and above the detail card.
         if (point) {
-            const surface = root.querySelector('.location-main');
             const offsetX = !rosterCollapsed && surface.clientWidth > 600 ? 160 : 0;
             const offsetY = surface.clientHeight / 2 - Math.min(160, surface.clientHeight / 4);
             const scale = 2 ** map.getZoom();
             map.panTo(projection.fromPointToLatLng(new google.maps.Point(point.x - offsetX / scale, point.y + offsetY / scale)));
-        } else map.panTo(officerMarkers[id].getPosition());
+        } else map.panTo(position);
     }
     function upsertMarker(officer) {
+        officer.status = computedStatus(officer);
         const position = markerPosition(officer);
         if (!map || !position) return;
         if (officerMarkers[officer.id]) {
             officerMarkers[officer.id].setPosition(position);
-            officerMarkers[officer.id].setIcon(portraitIcon(officer));
-            officerMarkers[officer.id].setTitle(markerTitle(officer));
         } else {
-            const marker = new google.maps.Marker({map, position, icon: portraitIcon(officer), title: markerTitle(officer)});
+            const marker = new google.maps.Marker({map, position, zIndex: 1});
             marker.addListener('click', () => selectOfficer(officer.id)); officerMarkers[officer.id] = marker;
         }
+        refreshMarker(officer);
     }
     function renderList() {
         const visible = filtered(); elements.officerCount.textContent = `${visible.length} of ${officers.size} officers`;
@@ -213,6 +412,7 @@ if (root) {
             const data = await response.json();
             if (version !== requestVersion) return;
             serverOffset = new Date(data.server_time).getTime() - Date.now();
+            areaCoverage = new Map((data.area_coverage ?? []).map(({name, coverage}) => [name.toLowerCase(), coverage]));
             officers.clear(); data.officers.forEach(officer => { officer.status = computedStatus(officer); officers.set(Number(officer.id), officer); upsertMarker(officer); });
             Object.keys(officerMarkers).filter(id => !officers.has(Number(id))).forEach(id => { officerMarkers[id].setMap(null); delete officerMarkers[id]; });
             fillOptions(elements.teamFilter, data.teams, 'id'); fillOptions(elements.areaFilter, data.areas);
@@ -220,7 +420,9 @@ if (root) {
             hasLoaded = true;
             elements.locationDataStatus.hidden = true;
             renderList(); updateSummary(); renderSelected();
-            if (map && (fit || !hasFittedBounds)) fitBounds();
+            if (selectedId !== null) {
+                if (fit) focusSelectedOfficer();
+            } else if (map && (fit || !hasFittedBounds)) fitBounds();
         } catch (error) {
             if (version !== requestVersion) return;
             elements.locationDataStatus.hidden = false;
@@ -233,6 +435,7 @@ if (root) {
         } finally {
             window.clearTimeout(timeout);
             if (version === requestVersion) {
+                locationRequest = null;
                 elements.refreshLocations.disabled = false;
                 elements.refreshLocations.setAttribute('aria-busy', 'false');
                 elements.officerList.setAttribute('aria-busy', 'false');
@@ -243,16 +446,29 @@ if (root) {
         const points = filtered().map(officer => markerPosition(officer)).filter(Boolean);
         if (!map || !points.length) return;
         if (points.length === 1) { map.setCenter(points[0]); map.setZoom(15); }
-        else { const bounds = new google.maps.LatLngBounds(); points.forEach(point => bounds.extend(point)); map.fitBounds(bounds, {top:60,right:60,bottom:60,left:!rosterCollapsed && root.querySelector('.location-main').clientWidth > 760 ? 350 : 60}); }
+        else { const bounds = new google.maps.LatLngBounds(); points.forEach(point => bounds.extend(point)); map.fitBounds(bounds, {top:100,right:110,bottom:60,left:!rosterCollapsed && root.querySelector('.location-main').clientWidth > 760 ? 350 : 110}); }
         hasFittedBounds = true;
     }
     window.initOfficerMap = () => {
-        map = new google.maps.Map(document.getElementById('officerMap'), {center:{lat:center.latitude,lng:center.longitude},zoom:13,mapTypeControl:false,streetViewControl:false,fullscreenControl:true,fullscreenControlOptions:{position:google.maps.ControlPosition.RIGHT_TOP},zoomControlOptions:{position:google.maps.ControlPosition.RIGHT_CENTER}});
-        elements.mapStatus.hidden = true;
-        [...officers.values()].forEach(upsertMarker); fitBounds();
+        try {
+            map = new google.maps.Map(document.getElementById('officerMap'), {center:{lat:center.latitude,lng:center.longitude},zoom:13,mapTypeControl:false,streetViewControl:false,fullscreenControl:true,fullscreenControlOptions:{position:google.maps.ControlPosition.RIGHT_TOP},zoomControlOptions:{position:google.maps.ControlPosition.RIGHT_CENTER}});
+            const geocoder = new google.maps.Geocoder();
+            timeOutAreaChecker.setGeocode(request => geocoder.geocode({...request, fulfillOnZeroResults: true}));
+            elements.mapStatus.hidden = true;
+            [...officers.values()].forEach(upsertMarker);
+            if (selectedId === null) fitBounds();
+            else { renderSelected(); focusSelectedOfficer(); }
+        } catch {
+            showMapError('Map could not load. Refresh the page to try again. Officer details are still available in the list.');
+        }
     };
+    function showMapError(message) {
+        elements.mapStatus.hidden = false;
+        elements.mapStatus.textContent = message;
+        elements.mapStatus.classList.add('is-error');
+        timeOutAreaChecker.setGeocode(null);
+    }
     function loadMap() {
-        const showMapError = message => { elements.mapStatus.hidden = false; elements.mapStatus.textContent = message; elements.mapStatus.classList.add('is-error'); };
         if (!root.dataset.mapKey) { showMapError('Map unavailable. Ask your administrator to configure the map service. Officer details are still available in the list.'); return; }
         window.gm_authFailure = () => {
             showMapError('The map service could not connect. Ask your administrator to check map access. Officer details are still available in the list.');
@@ -263,7 +479,7 @@ if (root) {
     function closeSelection({restoreFocus = false} = {}) {
         const previousId = selectedId;
         selectedId = null;
-        elements.selectedOfficer.hidden = true;
+        renderSelected();
         if (restoreFocus) {
             setRosterCollapsed(false);
             renderList();
@@ -286,7 +502,7 @@ if (root) {
     elements.officerSearch.addEventListener('compositionend', renderList);
     [elements.statusFilter,elements.areaFilter].forEach(control => control.addEventListener('change', renderList));
     elements.teamFilter.addEventListener('change', () => { syncSubscriptions(); renderList(); loadLocations(); });
-    elements.refreshLocations.addEventListener('click', () => loadLocations({fit:true}));
+    elements.refreshLocations.addEventListener('click', () => { timeOutAreaChecker.retryFailures(); renderSelected(); loadLocations({fit:true}); });
     elements.fitAllLocations.addEventListener('click', fitBounds);
     const connection = window.Echo?.connector?.pusher?.connection;
     if (connection) {
@@ -299,5 +515,6 @@ if (root) {
         elements.liveConnection.className = 'connection-state is-warning';
         elements.liveConnection.innerHTML = '<span></span>Live updates unavailable';
     }
-    loadLocations(); loadMap(); window.setInterval(() => { if (!hasLoaded) return; renderList(); updateSummary(); renderSelected(); Object.values(officerMarkers).forEach(marker => { const officer = [...officers.values()].find(item => marker === officerMarkers[item.id]); if (officer) marker.setIcon(portraitIcon({...officer, status: computedStatus(officer)})); }); }, 10000);
+    loadLocations(); loadMap(); window.setInterval(() => { if (!hasLoaded) return; renderList(); updateSummary(); renderSelected(); refreshMarkers(); }, 10000);
+    window.setInterval(() => { if (!document.hidden && !locationRequest) loadLocations(); }, 30000);
 }

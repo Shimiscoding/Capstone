@@ -97,6 +97,76 @@ class MobileContractTest extends TestCase
         $this->assertDatabaseCount('Ticket_issued', 1);
     }
 
+    public function test_android_multipart_json_records_violations_and_evidence(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => User::ROLE_OFFICER]));
+        $type = ViolationType::findOrFail(7);
+        $photos = [UploadedFile::fake()->image('first.jpg', 20, 20), UploadedFile::fake()->image('second.jpg', 21, 20)];
+        $number = 'TMC-123456789ABC';
+        $payload = array_diff_key($this->payload(), ['violation_type' => true]) + [
+            'citation_number' => $number,
+            'violations_json' => json_encode([
+                ['violation_issued_id' => $type->violation_issued_id, 'violations_type_id' => $type->id, 'base_fine_amount' => 500],
+                ['violation_issued_id' => 8, 'base_fine_amount' => 300],
+            ], JSON_THROW_ON_ERROR),
+            'evidence_photo_count' => '2',
+            'evidence_images' => $photos,
+        ];
+
+        $response = $this->post('/api/violations', $payload, ['Accept' => 'application/json', 'Idempotency-Key' => $number]);
+        $response->assertCreated()->assertJsonPath('data.citation_number', $number)
+            ->assertJsonPath('data.evidence_photo_count', 2)
+            ->assertJsonPath('data.issued_violations.0.violation_issued_id', $type->violation_issued_id)
+            ->assertJsonPath('data.issued_violations.0.violations_type_id', $type->id)
+            ->assertJsonPath('data.issued_violations.1.violation_issued_id', 8)
+            ->assertJsonPath('data.issued_violations.1.violations_type_id', null);
+        $ticket = Violation::findOrFail($response->json('data.id'));
+        $this->assertSame(500.0, $ticket->fine_amount);
+        foreach ($photos as $index => $photo) {
+            $this->assertSame(file_get_contents($photo->getRealPath()), TicketEvidence::read($ticket->evidence_photos[$index]));
+        }
+    }
+
+    public function test_android_multipart_rejects_invalid_violations_json(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => User::ROLE_OFFICER]));
+        $payload = array_diff_key($this->payload(), ['violation_type' => true]);
+
+        foreach (['[{"violation_issued_id":8}', '{"0":{"violation_issued_id":8}}', 'null', [['violation_issued_id' => 8]]] as $invalid) {
+            $this->post('/api/violations', $payload + ['violations_json' => $invalid], ['Accept' => 'application/json'])
+                ->assertUnprocessable()->assertJsonValidationErrors('violations_json');
+        }
+
+        $this->post('/api/violations', $payload + ['violations_json' => '[{"violation_issued_id":0}]'], ['Accept' => 'application/json'])
+            ->assertUnprocessable()->assertJsonValidationErrors('violations.0.violation_issued_id');
+        $this->post('/api/violations', $payload + ['violations_json' => '[{"violation_issued_id":8,"extra_field":1}]'], ['Accept' => 'application/json'])
+            ->assertUnprocessable()->assertJsonValidationErrors('violations.0');
+        $this->post('/api/violations', $payload + ['violations' => ['{"violation_issued_id":8']], ['Accept' => 'application/json'])
+            ->assertUnprocessable()->assertJsonPath('errors', [
+                'violations.0' => ['The selected violation must contain a valid JSON object.'],
+            ]);
+        $this->assertDatabaseCount('Ticket_issued', 0);
+    }
+
+    public function test_android_multipart_accepts_violations_encoded_as_json_strings(): void
+    {
+        Sanctum::actingAs(User::factory()->create(['role' => User::ROLE_OFFICER]));
+        $type = ViolationType::findOrFail(7);
+        $item = json_encode(['violation_issued_id' => $type->violation_issued_id, 'violations_type_id' => $type->id], JSON_THROW_ON_ERROR);
+        $payload = array_diff_key($this->payload(), ['violation_type' => true]);
+
+        foreach ([['violations' => [$item]], ['violations_json' => json_encode([$item], JSON_THROW_ON_ERROR)]] as $selection) {
+            $this->post('/api/violations', $payload + $selection + [
+                'evidence_images' => [UploadedFile::fake()->image('evidence.jpg')],
+            ], ['Accept' => 'application/json'])->assertCreated()
+                ->assertJsonPath('data.issued_violations.0.violation_issued_id', $type->violation_issued_id)
+                ->assertJsonPath('data.issued_violations.0.violations_type_id', $type->id)
+                ->assertJsonPath('data.evidence_photo_count', 1);
+        }
+
+        $this->assertDatabaseCount('Ticket_issued', 2);
+    }
+
     public function test_invalid_evidence_count_type_and_size_are_rejected(): void
     {
         Sanctum::actingAs(User::factory()->create(['role' => User::ROLE_OFFICER, 'signature' => self::VECTOR]));

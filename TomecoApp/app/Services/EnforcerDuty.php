@@ -12,6 +12,7 @@ class EnforcerDuty
     public function __construct(
         private readonly AttendanceRules $rules,
         private readonly OfficerLocationService $locations,
+        private readonly TimeOutAreaVerification $timeOutAreas,
     ) {}
 
     public function timeIn(User $user, array $values): EnforcerAttendance
@@ -62,11 +63,11 @@ class EnforcerDuty
                 throw ValidationException::withMessages(['attendance' => $message]);
             }
 
-            $values = ['time_out' => $moment];
+            $values = ['time_out' => $moment, 'time_out_area_check' => $this->timeOutAreas->check($user->assignedAreas(), $coordinates)];
             if ($recordedBySupervisor === null) {
-                $lastLocation = $user->currentLocation;
-                $values['time_out_latitude'] = $coordinates['latitude'] ?? $lastLocation?->latitude;
-                $values['time_out_longitude'] = $coordinates['longitude'] ?? $lastLocation?->longitude;
+                $values['time_out_latitude'] = $coordinates['latitude'] ?? null;
+                $values['time_out_longitude'] = $coordinates['longitude'] ?? null;
+                $values['time_out_accuracy'] = $coordinates['accuracy'] ?? null;
             } else {
                 $values['supervisor_id'] = $recordedBySupervisor;
             }

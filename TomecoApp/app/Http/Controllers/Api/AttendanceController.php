@@ -32,7 +32,11 @@ class AttendanceController extends Controller
     public function timeOut(Request $request, EnforcerDuty $duty): JsonResponse
     {
         $officer = $this->officer($request);
-        $coordinates = $this->coordinates($request);
+        $coordinates = $this->coordinates($request) + $request->validate([
+            'accuracy' => ['nullable', 'numeric', 'gt:0', 'max:100000'],
+            'latitude' => ['required_with:accuracy'],
+            'longitude' => ['required_with:accuracy'],
+        ]);
 
         try {
             $attendance = $duty->timeOut($officer, $coordinates);
@@ -87,6 +91,7 @@ class AttendanceController extends Controller
             'time_out' => $attendance->time_out?->toIso8601String(),
             'time_in_location' => $this->locationData($attendance->time_in_latitude, $attendance->time_in_longitude),
             'time_out_location' => $this->locationData($attendance->time_out_latitude, $attendance->time_out_longitude),
+            'time_out_accuracy' => $attendance->time_out_accuracy,
         ];
     }
 

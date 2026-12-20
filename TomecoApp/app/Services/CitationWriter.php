@@ -144,7 +144,7 @@ final class CitationWriter
             $optionId = $offense['violation_issued_id'] ?? null;
             $option = $optionId !== null ? $options->get($optionId)
                 : $options->get($type->violation_issued_id);
-            $option ??= $optionId === null ? $options->firstWhere('label', 'Others') : null;
+            $option ??= $optionId === null ? ($options->firstWhere('form_key', 'Others') ?? $options->firstWhere('label', 'Others')) : null;
             if (! $option) {
                 throw ValidationException::withMessages(['violations' => 'A selected form option is no longer available.']);
             }
@@ -157,13 +157,14 @@ final class CitationWriter
             }
             $seen[$key] = true;
             $remarks = $offense['remarks'] ?? null;
-            if (! $type && $option->label === 'Others' && blank($remarks)) {
+            $isOther = $option->form_key === 'Others' || ($option->form_key === null && $option->label === 'Others');
+            if (! $type && $isOther && blank($remarks)) {
                 throw ValidationException::withMessages(["violations.$index.remarks" => 'Describe the offense when selecting Others without a section.']);
             }
             $rows[] = [
                 'violation_issued_id' => $option->id,
                 'violations_type_id' => $type?->id,
-                'description_snapshot' => $type?->description ?? ($option->label === 'Others' ? $remarks : $option->label),
+                'description_snapshot' => $type?->description ?? ($isOther ? $remarks : $option->label),
                 'remarks' => $remarks,
             ];
         }

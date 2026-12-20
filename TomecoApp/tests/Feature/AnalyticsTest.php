@@ -402,6 +402,74 @@ class AnalyticsTest extends TestCase
             ->assertDontSeeText('Edited catalog description');
     }
 
+    public function test_print_report_contains_all_filtered_rows_in_its_own_document(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN, 'firstName' => 'Report', 'middleName' => null, 'lastName' => 'Administrator', 'nameExtension' => null]);
+        foreach (range(1, 12) as $index) {
+            $this->ticketAt('2026-10-15 10:00:00', [
+                'violation_type' => 'Report offense '.$index,
+                'vehicle_type' => 'Report vehicle '.$index,
+                'location' => 'Report location '.$index,
+            ]);
+        }
+        $this->ticketAt('2026-10-15 10:00:00', ['status' => 'paid', 'location' => 'Excluded paid location']);
+        $this->ticketAt('2026-09-15 10:00:00', ['location' => 'Excluded old location']);
+
+        $response = $this->actingAs($admin)->get(route('dashboard.analytics', [
+            'summary' => 'custom', 'date_from' => '2026-10-01', 'date_to' => '2026-10-31', 'status' => 'unpaid', 'page' => 2,
+        ]))->assertOk();
+        $xpath = $this->printReportXPath($response->getContent());
+        $report = $xpath->query('//*[@id="analyticsPrintReport"]')->item(0);
+        $this->assertNotNull($report);
+        $this->assertStringContainsString('Report Administrator', $report->textContent);
+        $this->assertStringContainsString('October 01, 2026', $report->textContent);
+        $this->assertStringContainsString('Unpaid tickets', $report->textContent);
+        foreach (['violations', 'vehicles', 'locations'] as $section) {
+            $this->assertSame(12, $xpath->query('//*[@id="analyticsPrintReport"]//section[@data-print-section="'.$section.'"]//tbody/tr')->length);
+        }
+        $this->assertStringNotContainsString('Excluded paid location', $report->textContent);
+        $this->assertStringNotContainsString('Excluded old location', $report->textContent);
+        $this->assertSame(0, $xpath->query('//*[@id="analyticsPrintReport"]//canvas')->length);
+        $this->assertSame(1, $xpath->query('//*[@id="analyticsPrintReport"]//svg')->length);
+    }
+
+    public function test_print_report_handles_empty_results_without_a_misleading_peak_or_change(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $response = $this->actingAs($admin)->get(route('dashboard.analytics'))->assertOk();
+        $xpath = $this->printReportXPath($response->getContent());
+        $text = $xpath->query('//*[@id="analyticsPrintReport"]')->item(0)->textContent;
+        $this->assertStringContainsString('No tickets were recorded in either comparable period.', $text);
+        $this->assertStringContainsString('No tickets were recorded within this report', $text);
+        $this->assertStringNotContainsString('The highest interval count was', $text);
+        $this->assertSame(0, $xpath->query('//*[@id="analyticsPrintReport"]//svg')->length);
+    }
+
+    public function test_print_report_escapes_recorded_labels_and_preserves_financial_meanings(): void
+    {
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $label = '<img src=x onerror=alert(1)>';
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['location' => $label, 'fine_amount' => 500]);
+        $this->ticketAt(now()->format('Y-m-d H:i:s'), ['status' => 'paid', 'fine_amount' => 1000]);
+        $response = $this->actingAs($admin)->get(route('dashboard.analytics', ['summary' => 'all']))->assertOk();
+        $xpath = $this->printReportXPath($response->getContent());
+        $report = $xpath->query('//*[@id="analyticsPrintReport"]')->item(0);
+        $this->assertStringContainsString($label, $report->textContent);
+        $this->assertSame(0, $xpath->query('//*[@id="analyticsPrintReport"]//img[@onerror]')->length);
+        $this->assertStringContainsString('₱1,500.00', $report->textContent);
+        $this->assertStringContainsString('₱500.00', $report->textContent);
+        $this->assertStringContainsString('this report does not measure cash collections', $report->textContent);
+        $this->assertStringContainsString('All recorded history; no prior-period comparison.', $report->textContent);
+    }
+
+    private function printReportXPath(string $html): \DOMXPath
+    {
+        $document = new \DOMDocument;
+        $document->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NOERROR | LIBXML_NOWARNING);
+
+        return new \DOMXPath($document);
+    }
+
     private function ticketAt(string $createdAt, array $attributes = []): Violation
     {
         $ticket = Violation::create(array_merge([

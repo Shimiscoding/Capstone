@@ -40,7 +40,7 @@
                 @foreach ($motoristViolations as $record)
                     <tr>
                         <td><a class="ticket-link" href="{{ route('dashboard.violation-records.show', $record) }}">{{ $record->display_ticket_number }}</a><small>{{ $record->created_at?->format('h:i A') }}</small></td>
-                        <td><strong>{{ $record->violation_type ?: 'Not recorded' }}</strong></td>
+                        <td><strong>{{ $record->violation_type ?: 'Not recorded' }}</strong><small>{{ $record->driver_offense_label }}</small></td>
                         <td><strong class="badge-number">{{ $record->plate_number ?: '—' }}</strong><small>{{ $record->vehicle_type ?: 'Not specified' }}</small></td>
                         <td><span>OR: {{ $record->or_number ?: '—' }}</span><small>CR: {{ $record->cr_number ?: '—' }}</small></td>
                         <td><span class="cell-wrap">{{ $record->location ?: 'Not recorded' }}</span></td>

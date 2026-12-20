@@ -128,10 +128,9 @@
     const printOptions = Array.from(printForm.querySelectorAll('input[name="sections"]'));
     const printSubmit = document.getElementById('analyticsPrintSelected');
     const printCount = document.getElementById('analyticsPrintCount');
-    const activityDisclosure = document.querySelector('.analytics-data-disclosure');
+    const printReport = document.getElementById('analyticsPrintReport');
     let printSelection = null;
-    let activityWasOpen = false;
-    let printPrepared = false;
+    let originalTitle = null;
     const updatePrintSelection = () => {
         const count = printOptions.filter(input => input.checked).length;
         printSubmit.disabled = count === 0;
@@ -172,24 +171,18 @@
     });
     window.addEventListener('beforeprint', () => {
         const selected = printSelection ?? printOptions.map(input => input.value);
-        document.querySelectorAll('[data-print-section]').forEach(section => {
+        printReport.querySelectorAll('[data-print-section]').forEach(section => {
             section.classList.toggle('analytics-print-excluded', !selected.includes(section.dataset.printSection));
         });
-        document.getElementById('analyticsPrintScope').textContent = `Included sections: ${printOptions.filter(input => selected.includes(input.value)).map(input => input.nextElementSibling.textContent).join(', ')}. All rows for the current report filters are included.`;
-        if (!printPrepared) activityWasOpen = activityDisclosure.open;
-        printPrepared = true;
-        activityDisclosure.open = true;
-        if (selected.includes('activity')) {
-            chart?.resize(900, 280);
-            chart?.update('none');
-        }
+        document.getElementById('analyticsPrintScope').textContent = printOptions.filter(input => selected.includes(input.value)).map(input => input.nextElementSibling.textContent).join(' · ');
+        originalTitle ??= document.title;
+        document.title = printReport.dataset.documentTitle;
     });
     window.addEventListener('afterprint', () => {
-        document.querySelectorAll('.analytics-print-excluded').forEach(section => section.classList.remove('analytics-print-excluded'));
-        activityDisclosure.open = activityWasOpen;
-        printPrepared = false;
+        printReport.querySelectorAll('.analytics-print-excluded').forEach(section => section.classList.remove('analytics-print-excluded'));
+        if (originalTitle !== null) document.title = originalTitle;
+        originalTitle = null;
         printSelection = null;
-        chart?.resize();
         printTrigger.focus();
     });
     render();

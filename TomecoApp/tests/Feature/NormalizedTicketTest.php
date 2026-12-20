@@ -195,7 +195,7 @@ class NormalizedTicketTest extends TestCase
         $this->getJson('/api/violation-form-options')->assertOk()->assertJsonCount(13, 'data');
         $this->getJson('/api/violation-types?form_group=No%20helmet')->assertOk()->assertJsonCount(0, 'data');
         $this->assertSame(73, ViolationType::count());
-        $this->assertSame(['section_id', 'description', 'violation_issued_id'], Schema::getColumnListing('violations_type'));
+        $this->assertSame(['section_id', 'description', 'violation_issued_id', 'fines'], Schema::getColumnListing('violations_type'));
         foreach (require database_path('data/violation_sections.php') as $number => $description) {
             $this->assertSame($description, ViolationType::findOrFail($number)->description);
         }

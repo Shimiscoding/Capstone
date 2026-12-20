@@ -56,7 +56,7 @@
                 <summary>Assign or change an enforcer’s duty areas</summary>
                 <div class="settings-help-answer">
                     <p>In Area Assignments, search for the enforcer or filter by area. Choose <strong>Edit areas</strong> on their row, select up to five distinct duty areas, then select <strong>Save areas</strong>.</p>
-                    <p>If the area you need is missing, use <strong>Add area</strong> to create it before assigning it. Area assignments describe duty coverage; they do not indicate an enforcer’s live location.</p>
+                    <p>Use <strong>Add area</strong> to search the map and define coverage with a pin and radius or a drawn boundary. Open <strong>Area list</strong> to find, edit, or delete saved areas. Location Monitoring uses the saved coverage to check the enforcer’s GPS reading at Time Out.</p>
                     <a href="{{ route('area-assignments.index') }}">Open Area Assignments</a>
                 </div>
             </details>

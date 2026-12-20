@@ -115,7 +115,7 @@
     font: inherit;
     font-size: 12px;
 }
-.area-assignment-workspace .area-assignment-toolbar .toolbar-outline-button {
+.area-assignment-workspace :is(.area-assignment-toolbar, .area-catalog-actions) .toolbar-outline-button {
     flex: 0 0 auto;
     min-height: 40px;
     padding: 8px 16px;
@@ -236,10 +236,45 @@
 .area-assignment-workspace .area-add-modal .form-field label > span { color: var(--muted); font-size: 12px; font-weight: 400; }
 .area-assignment-workspace .area-add-modal .form-field input { min-height: 40px; border-color: var(--line-strong); border-radius: var(--radius-control); background: var(--panel); color: var(--text); }
 .area-assignment-workspace .area-modal .attendance-modal-actions { padding: 16px 24px; border-color: var(--line); background: var(--soft); }
+.area-assignment-workspace .area-catalog-modal { width: min(560px, calc(100vw - 32px)); }
+.area-catalog-body { display: grid; gap: 12px; padding: 16px 24px 20px; }
+.area-catalog-body > :is(p, .success-message) { margin: 0; }
+.area-catalog-search { display: grid; gap: 4px; }
+.area-catalog-search label { color: var(--text); font-size: 12px; font-weight: 700; }
+.area-catalog-search input { min-width: 0; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--panel); color: var(--text); font: inherit; }
+.area-catalog-list { margin: 0; padding: 0; list-style: none; }
+.area-catalog-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.area-catalog-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
+.area-catalog-row:first-child { border-top: 1px solid var(--line); }
+.area-catalog-row strong { font-size: 13px; }
+.area-catalog-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.area-catalog-body .page-button { min-height: 36px; cursor: pointer; }
+.area-assignment-workspace .area-catalog-actions .area-catalog-delete { color: var(--accent); }
+.area-delete-help { padding: 16px 24px; margin: 0; color: var(--muted); font-size: 13px; }
 .area-assignment-workspace .area-field-error { display: block; margin-top: 8px; color: var(--accent); font-size: 12px; line-height: 1.5; }
 .area-assignment-workspace .area-field-error[hidden] { display: none; }
 .area-assignment-workspace .area-assignment-form select[aria-invalid="true"],
 .area-assignment-workspace .area-add-modal .form-field input[aria-invalid="true"] { border-color: var(--accent); }
+.area-assignment-workspace .area-add-modal { width: min(720px, calc(100vw - 32px)); }
+.area-assignment-workspace .area-add-modal .area-coverage-fields { display: grid; gap: 12px; padding: 20px 24px; }
+.area-assignment-workspace .area-add-modal .area-coverage-fields:has(> .operational-area-map[hidden]) { display: none; }
+.area-assignment-workspace .area-coverage-fields .form-field { min-width: 0; padding: 0; }
+.area-assignment-workspace .area-coverage-fields .form-field select {
+    width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line-strong);
+    border-radius: var(--radius-control); background: var(--panel); color: var(--text); font: inherit;
+}
+.area-map-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.area-map-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.operational-area-map { height: clamp(224px, 42vh, 380px); border: 1px solid var(--line); border-radius: var(--radius-surface); background: var(--soft); }
+.area-map-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.area-map-search .page-button, .area-map-actions .page-button { min-height: 40px; cursor: pointer; }
+.area-map-search .page-button:disabled, .area-map-actions .page-button:disabled { opacity: .55; cursor: default; }
+.area-coverage-fields p { margin: 0; }
+.area-coverage-fields .area-table-muted:empty { display: none; }
+@media (max-width: 520px) {
+    .area-assignment-workspace .area-add-modal .area-coverage-fields { padding: 16px; }
+    .area-map-options { grid-template-columns: minmax(0, 1fr); }
+}
 .area-assignment-workspace button:disabled { cursor: wait; opacity: .65; }
 .area-assignment-workspace button:focus-visible,
 .area-assignment-workspace a:focus-visible,

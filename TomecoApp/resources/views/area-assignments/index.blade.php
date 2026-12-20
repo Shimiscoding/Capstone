@@ -51,7 +51,8 @@
                     @if ($search !== '' || $area !== '')
                         <a class="toolbar-text-button" href="{{ route('area-assignments.index', ['type' => $type]) }}">Clear filters</a>
                     @endif
-                    <button class="toolbar-outline-button toolbar-add-user" id="openAddArea" type="button"><span aria-hidden="true">+</span> Add area</button>
+                    <button class="toolbar-outline-button" id="openAreaCatalog" type="button" aria-haspopup="dialog">Area list</button>
+                    <button class="toolbar-outline-button toolbar-add-user" id="openAddArea" type="button" aria-haspopup="dialog"><span aria-hidden="true">+</span> Add area</button>
                 </div>
             </div>
         </form>
@@ -167,19 +168,118 @@
             </form>
         </dialog>
 
-        <dialog class="attendance-restriction-modal area-modal area-add-modal" id="addAreaModal" aria-labelledby="addAreaTitle" aria-describedby="addAreaDescription">
+        <dialog class="attendance-restriction-modal area-modal area-catalog-modal" id="areaCatalogModal" aria-labelledby="areaCatalogTitle"
+            @if (session('show_operational_areas') || $errors->has('catalog')) data-show-on-load @endif>
             <div class="attendance-modal-head">
-                <div><h2 id="addAreaTitle">Add operational area</h2><p id="addAreaDescription">Create an area that can be selected when assigning enforcers.</p></div>
+                <div><h2 id="areaCatalogTitle">Operational areas</h2></div>
+                <button type="button" data-close-area-modal aria-label="Close area list">&times;</button>
+            </div>
+            <div class="area-catalog-body">
+                @if (session('show_operational_areas'))
+                    <p class="success-message" role="status">{{ session('area_assignment_success') }}</p>
+                @endif
+                @error('catalog') <p class="area-field-error" role="alert">{{ $message }}</p> @enderror
+                @if ($catalog->isNotEmpty())
+                    <div class="area-catalog-search">
+                        <label for="areaCatalogSearch">Search areas</label>
+                        <input type="search" id="areaCatalogSearch" placeholder="Enter an area name">
+                    </div>
+                    <ul class="area-catalog-list" id="areaCatalogList">
+                        @foreach ($catalog as $entry)
+                            @php($shared = isset($sharedAreaNames[mb_strtolower(trim($entry->name))]))
+                            <li class="area-catalog-row" data-catalog-row data-name="{{ $entry->name }}"
+                                data-coverage='@json($entry->coverage, JSON_HEX_APOS | JSON_HEX_TAG)'>
+                                <div>
+                                    <strong data-catalog-name>{{ $entry->name }}</strong>
+                                    <span class="area-table-muted" data-catalog-coverage>{{ match ($entry->coverage['type'] ?? null) {
+                                        'circle' => rtrim(rtrim(number_format($entry->coverage['radius'], 2), '0'), '.').' m radius',
+                                        'polygon' => 'Drawn boundary',
+                                        default => 'Coverage needed',
+                                    } }}</span>
+                                    @if ($shared) <span class="area-table-muted">Used by other teams</span> @endif
+                                </div>
+                                <div class="area-catalog-actions">
+                                    <button class="toolbar-outline-button" type="button" data-view-operational-area
+                                        aria-label="View {{ $entry->name }}" aria-haspopup="dialog">View</button>
+                                    <button class="toolbar-outline-button" type="button" data-edit-operational-area="{{ $entry->id }}"
+                                        data-url="{{ route('area-assignments.areas.coverage', $entry) }}"
+                                        @if ($shared) data-shared @endif aria-label="{{ $shared ? 'Edit coverage for' : 'Edit' }} {{ $entry->name }}" aria-haspopup="dialog">{{ $shared ? 'Edit coverage' : 'Edit' }}</button>
+                                    @unless ($shared)
+                                        <button class="toolbar-outline-button area-catalog-delete" type="button" data-delete-operational-area
+                                            data-name="{{ $entry->name }}" data-url="{{ route('area-assignments.areas.destroy', $entry) }}"
+                                            aria-label="Delete {{ $entry->name }}" aria-haspopup="dialog">Delete</button>
+                                    @endunless
+                                </div>
+                            </li>
+                        @endforeach
+                    </ul>
+                    <p class="area-table-muted" id="areaCatalogEmpty" role="status" hidden>No matching areas.</p>
+                @else
+                    <p class="area-table-muted">No operational areas yet.</p>
+                    <button class="page-button" type="button" id="addAreaFromCatalog">Add area</button>
+                @endif
+            </div>
+        </dialog>
+
+        <dialog class="attendance-restriction-modal area-modal" id="deleteOperationalAreaModal" aria-labelledby="deleteOperationalAreaTitle" aria-describedby="deleteOperationalAreaHelp">
+            <div class="attendance-modal-head">
+                <div><h2 id="deleteOperationalAreaTitle">Delete operational area?</h2><p><strong id="deleteOperationalAreaName"></strong></p></div>
+                <button type="button" data-close-area-modal aria-label="Close delete confirmation">&times;</button>
+            </div>
+            <form class="attendance-restriction-form" id="deleteOperationalAreaForm" method="POST">
+                @csrf @method('DELETE')
+                <p class="area-delete-help" id="deleteOperationalAreaHelp">This removes the area from the list and from any current enforcer assignments.</p>
+                <div class="attendance-modal-actions">
+                    <button type="button" class="page-button" data-close-area-modal autofocus>Cancel</button>
+                    <button type="submit">Delete area</button>
+                </div>
+            </form>
+        </dialog>
+
+        <dialog class="attendance-restriction-modal area-modal area-add-modal" id="addAreaModal" aria-labelledby="addAreaTitle" aria-describedby="addAreaDescription"
+            data-map-key="{{ config('services.google_maps.browser_key') }}" data-map-center='@json(config('officer-location.map_center'))'
+            data-retry="{{ $errors->hasAny(['name', 'coverage']) ? (is_scalar(old('coverage_area_id')) ? old('coverage_area_id') : 'new') : '' }}">
+            <div class="attendance-modal-head">
+                <div><h2 id="addAreaTitle" tabindex="-1">Add operational area</h2><p id="addAreaDescription">Create an area that can be selected when assigning enforcers.</p></div>
                 <button type="button" data-close-area-modal aria-label="Close modal">&times;</button>
             </div>
-            <form class="attendance-restriction-form" method="POST" action="{{ route('area-assignments.areas.store') }}" id="addAreaForm" data-area-save novalidate>
+            <form class="attendance-restriction-form" method="POST" action="{{ route('area-assignments.areas.store') }}" id="addAreaForm" novalidate>
                 @csrf
-                <div class="form-field">
-                    <label for="newAreaName">Area or location <span>Required</span></label>
-                    <input id="newAreaName" name="name" type="text" maxlength="255" required value="{{ old('name') }}" placeholder="Enter area name" aria-describedby="newAreaError" @if ($errors->has('name')) aria-invalid="true" @endif>
-                    <span class="area-field-error" id="newAreaError" @if (!$errors->has('name')) hidden @endif>{{ $errors->first('name') }}</span>
+                <input type="hidden" name="_method" value="PUT" disabled>
+                <input type="hidden" name="coverage_area_id" disabled>
+                <input type="hidden" name="coverage" value="{{ is_string(old('coverage')) ? old('coverage') : '' }}">
+                <div class="area-coverage-fields">
+                    <div class="form-field" id="newAreaField" data-area-editor-control>
+                        <label for="newAreaName">Area name</label>
+                        <input id="newAreaName" name="name" type="text" maxlength="255" required value="{{ is_string(old('name')) ? old('name') : '' }}" placeholder="e.g. Real St. – City Hall" aria-describedby="newAreaError" @if ($errors->has('name')) aria-invalid="true" @endif>
+                        <span class="area-field-error" id="newAreaError" @if (!$errors->has('name')) hidden @endif>{{ $errors->first('name') }}</span>
+                        <p id="sharedAreaNameHint" class="area-table-muted" hidden>An administrator can rename this area because other teams use it.</p>
+                    </div>
+                    <div class="form-field" data-area-editor-control>
+                        <label for="areaMapSearch">Search map</label>
+                        <div class="area-map-search">
+                            <input id="areaMapSearch" type="search" placeholder="Search a street, barangay, or landmark" autocomplete="off">
+                            <button id="findAreaOnMap" class="page-button" type="button" disabled>Search</button>
+                        </div>
+                        <label for="areaMapMatches" id="areaMapMatchesLabel" hidden>Matching locations</label>
+                        <select id="areaMapMatches" hidden></select>
+                        <p id="areaMapSearchStatus" class="area-table-muted" role="status"></p>
+                    </div>
+                    <div class="area-map-options" data-area-editor-control>
+                        <div class="form-field"><label for="areaShape">Coverage type</label><select id="areaShape"><option value="circle">Pin and radius</option><option value="polygon">Draw a boundary</option></select></div>
+                        <div class="form-field" id="areaRadiusField"><label for="areaRadius">Radius (meters)</label><input id="areaRadius" type="number" min="1" max="50000" step="any" inputmode="decimal" placeholder="e.g. 100"></div>
+                    </div>
+                    <div id="operationalAreaMap" class="operational-area-map" aria-label="Operational area map" aria-describedby="areaMapHelp"></div>
+                    <p id="areaMapHelp" class="area-table-muted" role="status" data-area-editor-control>Click the map to place the pin, then enter a radius.</p>
+                    <p id="areaMapStatus" class="area-table-muted" role="status"></p>
+                    <div class="area-map-actions" data-area-editor-control>
+                        <button id="useAreaMapCenter" class="page-button" type="button" disabled>Place pin at map center</button>
+                        <button id="undoAreaPoint" class="page-button" type="button" hidden>Undo corner</button>
+                        <button id="clearAreaShape" class="page-button" type="button" disabled>Clear shape</button>
+                    </div>
+                    <p id="areaCoverageError" class="area-field-error" role="alert" @if (!$errors->has('coverage')) hidden @endif>{{ $errors->first('coverage') }}</p>
                 </div>
-                <div class="attendance-modal-actions"><button class="page-button" type="button" data-close-area-modal>Cancel</button><button type="submit">Add area</button></div>
+                <div class="attendance-modal-actions"><button class="page-button" id="dismissAreaEditor" type="button" data-close-area-modal>Cancel</button><button type="submit" data-area-editor-control>Add area</button></div>
             </form>
         </dialog>
     @endif
@@ -187,6 +287,7 @@
 
 @push('scripts')
 @if ($canManage)
+@vite('resources/js/operational-area-editor.js')
 <script>
 (() => {
     const search = document.getElementById('areaOfficerSearch');
@@ -198,14 +299,6 @@
         search.focus();
         search.form.requestSubmit();
     });
-    const modal = document.getElementById('addAreaModal');
-    const opener = document.getElementById('openAddArea');
-    const name = document.getElementById('newAreaName');
-    const nameError = document.getElementById('newAreaError');
-    opener.addEventListener('click', () => { modal.showModal(); name.focus(); });
-    modal.addEventListener('close', () => opener.focus());
-    name.addEventListener('input', () => { name.removeAttribute('aria-invalid'); nameError.hidden = true; });
-
     const editModal = document.getElementById('editAreaModal');
     const editForm = document.getElementById('editAreaForm');
     const editTitle = document.getElementById('editAreaTitle');
@@ -247,20 +340,10 @@
         clearEditErrors();
         editOpener?.focus();
     });
-    [modal, editModal].forEach(dialog => {
-        dialog.querySelectorAll('[data-close-area-modal]').forEach(button => button.addEventListener('click', () => dialog.close()));
-        dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
-    });
+    editModal.querySelectorAll('[data-close-area-modal]').forEach(button => button.addEventListener('click', () => editModal.close()));
+    editModal.addEventListener('click', event => { if (event.target === editModal) editModal.close(); });
     document.querySelectorAll('[data-area-save]').forEach(form => form.addEventListener('submit', event => {
         if (form.dataset.submitting === 'true') { event.preventDefault(); return; }
-        if (form.id === 'addAreaForm' && !name.value.trim()) {
-            event.preventDefault();
-            name.setAttribute('aria-invalid', 'true');
-            nameError.textContent = 'Enter an area or location.';
-            nameError.hidden = false;
-            name.focus();
-            return;
-        }
         form.dataset.submitting = 'true';
         form.setAttribute('aria-busy', 'true');
         form.querySelector('button[type="submit"]').disabled = true;
@@ -273,9 +356,6 @@
     const retryButton = editButtons.find(button => button.dataset.editAreas === editModal.dataset.retryEnforcer);
     if (retryButton) {
         openEditor(retryButton, true);
-    } else if (name.hasAttribute('aria-invalid')) {
-        modal.showModal();
-        name.focus();
     }
 })();
 </script>

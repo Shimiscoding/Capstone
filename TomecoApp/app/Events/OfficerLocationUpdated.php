@@ -31,6 +31,6 @@ class OfficerLocationUpdated implements ShouldBroadcastNow
 
     public function broadcastWith(): array
     {
-        return ['officer' => OfficerLocationData::make($this->location, app(OfficerLocationService::class))];
+        return ['officer' => OfficerLocationData::make($this->location->officer, $this->location, app(OfficerLocationService::class))];
     }
 }

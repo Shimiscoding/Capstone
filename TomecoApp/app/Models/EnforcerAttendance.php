@@ -15,6 +15,7 @@ class EnforcerAttendance extends Model
     protected $fillable = [
         'user_id', 'supervisor_id', 'session', 'attendance_date', 'time_in', 'time_out',
         'time_in_latitude', 'time_in_longitude', 'time_out_latitude', 'time_out_longitude',
+        'time_out_accuracy', 'time_out_area_check',
     ];
 
     protected function casts(): array
@@ -23,6 +24,7 @@ class EnforcerAttendance extends Model
             'attendance_date' => 'date', 'time_in' => 'datetime', 'time_out' => 'datetime',
             'time_in_latitude' => 'float', 'time_in_longitude' => 'float',
             'time_out_latitude' => 'float', 'time_out_longitude' => 'float',
+            'time_out_accuracy' => 'float', 'time_out_area_check' => 'array',
         ];
     }
 

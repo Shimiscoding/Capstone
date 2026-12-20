@@ -22,17 +22,17 @@ class ViolationRecordsController extends Controller
         return view('dashboard.violation-ticket-show', compact('violation'));
     }
 
-    public function motoristRecord(Violation $violation): View
+    public function motoristRecord(Violation $violation, ViolationRecords $records): View
     {
         $motoristKey = $violation->motorist_key ?: Violation::makeMotoristKey(
             $violation->license_number,
             $violation->full_name,
         );
-        $motoristViolations = Violation::query()
+        $motoristQuery = Violation::query()
             ->with('enforcer')
             ->where('motorist_key', $motoristKey)
-            ->latest()
-            ->paginate(10);
+            ->latest()->orderByDesc('id');
+        $motoristViolations = $records->paginateWithDriverOffenses($motoristQuery, 10);
 
         abort_if($motoristViolations->isEmpty(), 404);
 

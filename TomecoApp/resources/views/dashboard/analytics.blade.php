@@ -5,6 +5,7 @@
 @section('headerSearch')<span class="section-label">Reports &amp; insights</span>@endsection
 @push('styles')
 <link rel="stylesheet" href="{{ asset('css/analytics-reports.css') }}?v={{ filemtime(public_path('css/analytics-reports.css')) }}">
+<link rel="stylesheet" href="{{ asset('css/analytics-print.css') }}?v={{ filemtime(public_path('css/analytics-print.css')) }}">
 @endpush
 @section('content')
 @php
@@ -46,7 +47,6 @@
 </form>
 </section>
 <div class="analytics-report-context"><div><strong>{{ $rangeStart->format('M d, Y') }} – {{ $rangeEnd->format('M d, Y') }}</strong><span>{{ ucfirst($summaryDescription) }}{{ $statusFilter ? ' · '.ucfirst($statusFilter) : ' · All statuses' }}{{ $vehicleFilter ? ' · '.$vehicleFilter : ' · All vehicles' }}</span></div><span>Generated {{ $generatedAt->format('M d, Y · h:i A') }} PHT</span></div>
-<p class="analytics-print-note" id="analyticsPrintScope"></p>
 <div class="analytics-kpi-grid" aria-label="Ticket summary" data-print-section="summary">
     <article class="analytics-kpi is-total"><span>Tickets issued</span><strong>{{ number_format($summary['total']) }}</strong><small>@if($previousTotal === null)All recorded ticket history @elseif($ticketChange !== null){{ $ticketChange > 0 ? '+' : '' }}{{ number_format($ticketChange, 1) }}% vs previous period @elseif($summary['total']){{ number_format($summary['total']) }} tickets; none in previous period @else No tickets in either period @endif</small></article>
     <article class="analytics-kpi"><span>Paid tickets</span><strong>{{ number_format($summary['resolved']) }}</strong><small>{{ $settlementRate }}% of selected tickets</small></article>
@@ -108,8 +108,9 @@
 </section>
 </div>
 <footer class="analytics-report-footnote">TOMECO · Traffic operations report · Counts reflect recorded tickets and their current status.</footer>
+@include('dashboard.partials.analytics-print-report')
 <dialog class="attendance-restriction-modal analytics-print-dialog" id="analyticsPrintDialog" aria-labelledby="analyticsPrintTitle" aria-describedby="analyticsPrintDescription">
-    <div class="analytics-panel-heading"><div><h2 id="analyticsPrintTitle" tabindex="-1">Choose data to print</h2><p id="analyticsPrintDescription">Select the sections to include. Each selected section prints all rows for the current report filters.</p></div><button type="button" class="analytics-button" data-close-print aria-label="Close print options">&times;</button></div>
+    <div class="analytics-panel-heading"><div><h2 id="analyticsPrintTitle" tabindex="-1">Choose data to print</h2><p id="analyticsPrintDescription">Create an A4 report with summaries, complete tables, and page numbers for the selected sections and current filters.</p></div><button type="button" class="analytics-button" data-close-print aria-label="Close print options">&times;</button></div>
     <form id="analyticsPrintForm" novalidate data-no-page-loader>
         <fieldset class="analytics-print-options"><legend class="sr-only">Report sections</legend>
             @foreach(['summary' => 'Ticket summary', 'activity' => 'Ticket activity', 'settlement' => 'Ticket settlement', 'violations' => 'Most recorded violations', 'vehicles' => 'Vehicle breakdown', 'locations' => 'Recorded locations', 'aging' => 'Unpaid ticket aging', 'enforcers' => 'Enforcer activity'] as $key => $label)
@@ -117,6 +118,7 @@
             @endforeach
         </fieldset>
         <div class="analytics-print-selection"><button type="button" class="analytics-button" id="analyticsSelectAll">Select all</button><button type="button" class="analytics-button" id="analyticsClearAll">Clear all</button><span id="analyticsPrintCount" role="status">0 sections selected</span></div>
+        <p class="analytics-inline-note">In the print dialog, turn off browser Headers and footers to omit the website address. Choose Save as PDF for a digital copy.</p>
         <div class="analytics-print-actions"><button type="button" class="analytics-button" data-close-print>Cancel</button><button type="submit" class="analytics-button is-primary" id="analyticsPrintSelected" disabled>Print selected</button></div>
     </form>
 </dialog>

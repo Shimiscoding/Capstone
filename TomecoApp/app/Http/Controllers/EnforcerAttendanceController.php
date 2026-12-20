@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Services\AttendanceRules;
 use App\Services\EnforcerDuty;
 use App\Support\StaffDirectory;
 use Illuminate\Contracts\View\View;
@@ -12,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 
 class EnforcerAttendanceController extends Controller
 {
-    public function index(Request $request): View
+    public function index(Request $request, AttendanceRules $rules): View
     {
         abort_unless($request->user()->isSupervisor(), 403);
 
@@ -38,10 +39,11 @@ class EnforcerAttendanceController extends Controller
             'enforcers' => $directory->order($enforcers)->paginate(20)->withQueryString(),
             'search' => $search,
             'sort' => $directory->sort,
+            'attendanceTimezone' => $rules->timezone(),
         ]);
     }
 
-    public function show(Request $request, User $user): View
+    public function show(Request $request, User $user, AttendanceRules $rules): View
     {
         abort_unless(
             $user->role === User::ROLE_OFFICER
@@ -51,6 +53,7 @@ class EnforcerAttendanceController extends Controller
 
         return view('supervisor.enforcer-attendance-show', [
             'enforcer' => $user,
+            'attendanceTimezone' => $rules->timezone(),
             'attendances' => $user->enforcerAttendances()
                 ->with('supervisor')
                 ->latest('attendance_date')->latest('time_in')

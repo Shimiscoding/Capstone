@@ -9,7 +9,12 @@ class ViolationIssued extends Model
 {
     protected $table = 'violation_issued';
 
-    protected $fillable = ['label', 'sort_order'];
+    protected $fillable = ['label', 'sort_order', 'fines'];
+
+    protected function casts(): array
+    {
+        return ['fines' => 'decimal:2'];
+    }
 
     public function ticketItems(): HasMany
     {

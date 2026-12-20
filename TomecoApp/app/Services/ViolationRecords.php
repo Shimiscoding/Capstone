@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\Violation;
 use App\Models\ViolationIssued;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Validator;
 
@@ -88,9 +90,10 @@ class ViolationRecords
             'fine' => $query->orderByDesc('fine_amount')->orderByDesc('created_at')->orderByDesc('id'),
             default => $query->orderByDesc('created_at')->orderByDesc('id'),
         };
+        $violations = $this->paginateWithDriverOffenses($query, 15, $page);
 
         return [
-            'violations' => $query->paginate(15, ['*'], 'page', $page)->withQueryString(),
+            'violations' => $violations,
             'search' => $search, 'violationType' => $type, 'statusFilter' => $status,
             'period' => $period, 'sortOrder' => $sort, 'filterErrors' => $errors,
             'dateFrom' => $input['date_from'] ?? '', 'dateTo' => $input['date_to'] ?? '',
@@ -98,5 +101,40 @@ class ViolationRecords
             'recordSummary' => ['total' => (int) $totals->total, 'paid' => (int) $totals->paid,
                 'unpaid' => (int) $totals->total - (int) $totals->paid, 'fines' => (float) $totals->fines],
         ];
+    }
+
+    public function paginateWithDriverOffenses(Builder $query, int $perPage, ?int $page = null): LengthAwarePaginator
+    {
+        // Count earlier tickets from the driver's full history, regardless of
+        // the current list filters. IDs give tickets with the same issue time
+        // a stable order. Unidentified legacy rows are counted independently.
+        $table = (new Violation)->getTable();
+        $driverTicketNumber = Violation::query()->withoutEagerLoads()
+            ->from($table.' as driver_history')->selectRaw('COUNT(*) + 1')
+            ->whereNotNull('driver_history.motorist_key')->where('driver_history.motorist_key', '<>', '')
+            ->whereColumn('driver_history.motorist_key', $table.'.motorist_key')
+            ->where(fn ($history) => $history
+                ->whereColumn('driver_history.created_at', '<', $table.'.created_at')
+                ->orWhere(fn ($undatedEarlier) => $undatedEarlier
+                    ->whereNull('driver_history.created_at')->whereNotNull($table.'.created_at'))
+                ->orWhere(fn ($sameTime) => $sameTime
+                    ->where(fn ($sameDate) => $sameDate
+                        ->whereColumn('driver_history.created_at', $table.'.created_at')
+                        ->orWhere(fn ($bothUndated) => $bothUndated
+                            ->whereNull('driver_history.created_at')->whereNull($table.'.created_at')))
+                    ->whereColumn('driver_history.id', '<', $table.'.id')));
+        $violations = $query->select($table.'.*')->selectSub($driverTicketNumber, 'driver_ticket_number')
+            ->paginate($perPage, ['*'], 'page', $page)->withQueryString();
+        $violations->through(function (Violation $ticket): Violation {
+            $offense = (max(1, (int) $ticket->driver_ticket_number) - 1) % 3 + 1;
+            $ticket->driver_offense_number = $offense;
+            $ticket->driver_offense_label = match ($offense) {
+                1 => '1st offense', 2 => '2nd offense', 3 => '3rd offense',
+            };
+
+            return $ticket;
+        });
+
+        return $violations;
     }
 }

@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 class ViolationController extends Controller
 {
@@ -31,6 +32,8 @@ class ViolationController extends Controller
     public function store(Request $request, CitationWriter $writer): JsonResponse
     {
         abort_unless($request->user()->isOfficer(), 403, 'Only officers can issue tickets.');
+        $this->normalizeViolations($request);
+
         // Older Android builds send the citation number in the first photo's filename.
         $firstPhoto = $request->file('evidence_images.0');
         if (! $request->has('citation_number') && $firstPhoto instanceof UploadedFile
@@ -152,6 +155,49 @@ class ViolationController extends Controller
             'success' => true,
             'message' => 'Violation deleted successfully.',
         ]);
+    }
+
+    private function normalizeViolations(Request $request): void
+    {
+        $fromMobileJson = false;
+        if ($request->has('violations_json')) {
+            $json = $request->input('violations_json');
+            $decoded = is_string($json) && str_starts_with(ltrim($json), '[') ? json_decode($json, true) : null;
+            if (! is_array($decoded)) {
+                throw ValidationException::withMessages([
+                    'violations_json' => 'The violations_json field must contain a valid JSON array.',
+                ]);
+            }
+
+            $fromMobileJson = $request->missing('violations');
+            $request->mergeIfMissing(['violations' => $decoded]);
+        }
+
+        $violations = $request->input('violations');
+        if (! is_array($violations)) {
+            return;
+        }
+
+        foreach ($violations as $index => $violation) {
+            // A multipart part can contain an entire violation object as a JSON string.
+            if (is_string($violation) && str_starts_with(ltrim($violation), '{')) {
+                $violation = json_decode($violation, true);
+                if (! is_array($violation)) {
+                    throw ValidationException::withMessages([
+                        "violations.$index" => 'The selected violation must contain a valid JSON object.',
+                    ]);
+                }
+            }
+
+            // Android includes a base fine per selection. The citation total comes from fine_amount.
+            if ($fromMobileJson && is_array($violation)) {
+                unset($violation['base_fine_amount']);
+            }
+
+            $violations[$index] = $violation;
+        }
+
+        $request->merge(['violations' => $violations]);
     }
 
     private function offenseFieldRules(): array

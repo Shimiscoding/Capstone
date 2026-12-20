@@ -119,6 +119,10 @@
                         <span class="nav-text">Area Assignments</span>
                     </a>
                     @if ($user->isAdmin())
+                    <a class="nav-item {{ $activePage === 'violation-catalog' ? 'is-active' : '' }}" href="{{ route('dashboard.violations.index') }}" @if ($activePage === 'violation-catalog') aria-current="page" @endif>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="M6 3h12v18H6z"/><path d="M9 8h6M9 12h6M9 16h4"/></svg>
+                        <span class="nav-text">Violations</span>
+                    </a>
                     <a class="nav-item {{ $activePage === 'audit-logs' ? 'is-active' : '' }}" href="{{ route('dashboard.audit-logs') }}" @if ($activePage === 'audit-logs') aria-current="page" @endif>
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4M14 3v4h4"/></svg>
                         <span class="nav-text">Audit Log</span>

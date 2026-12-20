@@ -16,7 +16,12 @@ class ViolationType extends Model
 
     public $timestamps = false;
 
-    protected $fillable = ['section_id', 'description', 'violation_issued_id'];
+    protected $fillable = ['section_id', 'description', 'violation_issued_id', 'fines'];
+
+    protected function casts(): array
+    {
+        return ['fines' => 'decimal:2'];
+    }
 
     public function getIdAttribute(): int
     {

@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\EnforcerAttendance;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class EnforcerAttendanceTest extends TestCase
@@ -106,5 +108,36 @@ class EnforcerAttendanceTest extends TestCase
         $this->actingAs($admin)->get(route('supervisor.enforcers.attendance', $enforcer))
             ->assertOk()
             ->assertSee('Attendance history');
+    }
+
+    public function test_mobile_time_in_is_shown_in_the_attendance_timezone_on_the_website(): void
+    {
+        $this->travelTo(Carbon::parse('2026-12-18T13:49:36Z'));
+        $supervisor = User::factory()->create(['role' => User::ROLE_SUPERVISOR]);
+        $enforcer = User::factory()->create([
+            'role' => User::ROLE_OFFICER,
+            'supervisor_id' => $supervisor->id,
+            'attendance_restrictions_enabled' => true,
+            'attendance_time_in_start' => '21:00',
+            'attendance_time_in_end' => '22:00',
+            'attendance_working_days' => ['friday'],
+        ]);
+        Sanctum::actingAs($enforcer);
+
+        $this->postJson('/api/officer/attendance/time-in', ['latitude' => 11.2445, 'longitude' => 125.0031])
+            ->assertCreated()
+            ->assertJsonPath('attendance.time_in', '2026-12-18T13:49:36+00:00');
+
+        $admin = User::factory()->create(['role' => User::ROLE_ADMIN]);
+        $this->actingAs($admin, 'web')->get(route('dashboard.attendance.enforcers.show', $enforcer))
+            ->assertOk()
+            ->assertSee('09:49:36 PM')
+            ->assertDontSee('01:49:36 PM')
+            ->assertSee('data-time-in="21:49"', false);
+
+        $this->actingAs($supervisor, 'web')->get(route('supervisor.enforcers.attendance', $enforcer))
+            ->assertOk()->assertSee('09:49:36 PM');
+        $this->get(route('supervisor.enforcers.attendance.index'))
+            ->assertOk()->assertSee('Dec 18, 2026 09:49 PM');
     }
 }

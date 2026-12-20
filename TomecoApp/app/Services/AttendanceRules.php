@@ -9,9 +9,14 @@ class AttendanceRules
 {
     public function __construct(private readonly Settings $settings) {}
 
+    public function timezone(): string
+    {
+        return $this->settings->get('general.timezone', config('app.timezone'));
+    }
+
     public function date(?Carbon $moment = null): string
     {
-        return ($moment ?? now())->copy()->timezone($this->settings->get('general.timezone', config('app.timezone')))->toDateString();
+        return ($moment ?? now())->copy()->timezone($this->timezone())->toDateString();
     }
 
     public function schedule(User $user): array
@@ -23,7 +28,7 @@ class AttendanceRules
 
         return [
             'enabled' => (bool) $user->attendance_restrictions_enabled,
-            'timezone' => $this->settings->get('general.timezone', config('app.timezone')),
+            'timezone' => $this->timezone(),
             'working_days' => $user->attendance_working_days ?? [],
             ...$windows,
             'sessions' => ['whole_day' => $windows],
@@ -46,8 +51,7 @@ class AttendanceRules
             return 'Your attendance schedule has not been set. Please contact an administrator.';
         }
 
-        $timezone = $this->settings->get('general.timezone', config('app.timezone'));
-        $now = ($moment ?? now())->copy()->timezone($timezone);
+        $now = ($moment ?? now())->copy()->timezone($this->timezone());
         $workingDays = $user->attendance_working_days ?? [];
 
         if (! in_array(strtolower($now->englishDayOfWeek), $workingDays, true)) {
